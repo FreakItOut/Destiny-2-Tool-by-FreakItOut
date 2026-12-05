@@ -102,8 +102,9 @@ try {
 // übernommen, damit Setup-Updates sie nicht ersetzen.
 const { migrateInstalledDataToAppData } = require('./data-migration');
 
-(function applyPortableDataDir() {
-  if (process.argv.includes('--smoke')) return;
+// Ergebnis (Portable-Ordner) wird auch für die AUMID gebraucht.
+const PORTABLE_DIR = (function applyPortableDataDir() {
+  if (process.argv.includes('--smoke')) return '';
 
   // Portabler Betrieb: Daten neben der EXE ablegen, statt in %APPDATA%.
   // Erkennung über:
@@ -148,7 +149,7 @@ const { migrateInstalledDataToAppData } = require('./data-migration');
         console.error('[migration] Datenübernahme fehlgeschlagen:', error.message);
       }
     }
-    return;
+    return '';
   }
   try {
     const previous = app.getPath('userData');
@@ -173,6 +174,7 @@ const { migrateInstalledDataToAppData } = require('./data-migration');
   } catch (error) {
     console.error('[portable] Ordner neben der EXE nicht beschreibbar, nutze %APPDATA%:', error.message);
   }
+  return portableDir;
 })();
 
 const config = require('./config');
@@ -375,7 +377,26 @@ const LAUNCH_GAME_ARG = process.argv.includes('--launch-game');
 const OPEN_SITE_ARG = (process.argv.find((entry) => String(entry).startsWith('--open-site=')) || '').slice('--open-site='.length);
 
 app.setName(APP_NAME);
-app.setAppUserModelId('com.freakitout.destiny2tool');
+
+// Windows-AUMID (App User Model ID): steuert Gruppierung und Taskleisten-Icon.
+// Die ID kommt aus der package.json der jeweiligen Edition (Standard bzw.
+// Lenastheo), damit beide Editionen nicht zusammen gruppiert werden.
+// Portable EXEs haben keinen Startmenü-Eintrag zu einer AUMID - dort wird der
+// EXE-Pfad gesetzt; Windows nutzt dann das in die EXE eingebettete Logo.
+const pkg = require('../package.json');
+// electron-builder entfernt "build" aus der gepackten package.json. Damit die
+// installierte Lenastheo-Edition nicht wieder die STD-AUMID erbt, wird die
+// Editions-ID notfalls aus dem Paketnamen abgeleitet (shortcut-kompatibel).
+const BASE_APP_ID = 'com.freakitout.destiny2tool';
+const EDITION_APP_ID = /lenastheo/i.test(String(pkg.name || '')) ? `${BASE_APP_ID}.lenastheo` : BASE_APP_ID;
+const APP_ID = (pkg.build && pkg.build.appId) || pkg.appId || EDITION_APP_ID;
+const AUMID = PORTABLE_DIR ? process.execPath : APP_ID;
+try {
+  app.setAppUserModelId(AUMID);
+  logInfo('AUMID gesetzt', { aumid: AUMID, portable: Boolean(PORTABLE_DIR) });
+} catch (error) {
+  logWarn('AUMID konnte nicht gesetzt werden', { error: error.message, aumid: AUMID });
+}
 
 // Defekte Konfiguration? Beim ersten Fenster einmal melden.
 function reportConfigRepair() {
@@ -588,7 +609,44 @@ const SHORTCUT_LABELS = {
 const ALLOWED_EXTERNAL = new Set(['http:', 'https:', 'mailto:']);
 
 function iconPath(name) {
+  // In der gepackten App liegt assets/icon.ico per asarUnpack außerhalb
+  // der asar. Windows braucht für ICO/HICON einen echten Dateipfad.
+  if (app.isPackaged) {
+    try {
+      const unpacked = path.join(process.resourcesPath, 'app.asar.unpacked', 'assets', name);
+      if (fs.existsSync(unpacked)) return unpacked;
+    } catch (error) {
+      // Fallback: Pfad in der asar (funktioniert z. B. für PNG).
+    }
+  }
   return path.join(__dirname, '..', 'assets', name);
+}
+
+// Fenster-/Taskleisten-Icon: bevorzugt das Multi-Size-ICO, sonst die
+// Taskleisten-Variante, zuletzt das normale PNG (Editionen ohne neue Assets).
+function windowIconPath() {
+  for (const name of ['icon.ico', 'icon-taskbar.png', 'icon.png']) {
+    const candidate = iconPath(name);
+    try {
+      if (fs.existsSync(candidate)) return candidate;
+    } catch (error) {
+      // egal
+    }
+  }
+  return iconPath('icon.png');
+}
+
+// HICON nach dem Fensteraufbau explizit setzen. Unter Windows löst die
+// Taskleiste das Icon über die AUMID auf; ohne eigenen HICON landet sie
+// sonst beim generischen Fenster-Icon.
+function applyWindowIcon(browserWindow) {
+  if (!browserWindow || browserWindow.isDestroyed() || process.platform === 'darwin') return;
+  try {
+    const image = nativeImage.createFromPath(windowIconPath());
+    if (!image.isEmpty()) browserWindow.setIcon(image);
+  } catch (error) {
+    logWarn('Fenster-Icon konnte nicht gesetzt werden', { error: error.message });
+  }
 }
 
 function delay(ms) {
@@ -10857,7 +10915,7 @@ function createWindow() {
     show: false,
     backgroundColor: '#070a11',
     title: APP_NAME,
-    icon: iconPath('icon.png'),
+    icon: windowIconPath(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -10889,6 +10947,7 @@ function createWindow() {
   }
 
   win = new BrowserWindow(options);
+  applyWindowIcon(win);
 
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   win.webContents.on('did-finish-load', () => { rendererReady = true; });
@@ -10902,6 +10961,8 @@ function createWindow() {
 
   win.once('ready-to-show', () => {
     if (SMOKE) return;
+    // HICON erneut setzen, sobald das native Fenster vollständig steht.
+    applyWindowIcon(win);
     if (!cfg.behavior.startMinimized) {
       win.show();
       win.focus();

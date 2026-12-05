@@ -64,6 +64,7 @@ jobs:
           node tools/installer-upgrade-test.js
           npm run test:migration
           npm run test:icons
+          node tools/icon-assets-test.js
           npm run test:perf
           npm run test:plugin
 

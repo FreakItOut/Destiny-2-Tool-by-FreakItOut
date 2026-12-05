@@ -33,6 +33,42 @@ if (pkg.private === true) {
   problems.push('package.json ist als "private" markiert und kann nicht veröffentlicht werden.');
 }
 
+// Das Stream-Deck-Plugin wird mit dem Release ausgeliefert und muss
+// dieselbe Version wie die App tragen.
+const version = String(pkg.version || '');
+let manifest = null;
+try {
+  manifest = JSON.parse(read('streamdeck/com.freakitout.d2tool.sdPlugin/manifest.json') || '{}');
+} catch (error) {
+  manifest = null;
+}
+if (!manifest) {
+  problems.push('Stream-Deck-Plugin: manifest.json fehlt oder ist kein gültiges JSON.');
+} else if (!version) {
+  problems.push('Stream-Deck-Plugin: package.json enthält keine Version.');
+} else if (manifest.Version !== version) {
+  problems.push(`Stream-Deck-Plugin: Version ${manifest.Version || '(fehlt)'} passt nicht zu package.json ${version}.`);
+}
+
+// Der Release-Workflow veröffentlicht RELEASE_NOTES.md als Release-Text;
+// Titel und Download-Dateinamen müssen zur Version passen.
+const notes = read('RELEASE_NOTES.md');
+if (!notes) {
+  problems.push('RELEASE_NOTES.md fehlt.');
+} else if (!version) {
+  problems.push('RELEASE_NOTES.md: package.json enthält keine Version.');
+} else {
+  const expectedTitle = `# Destiny 2 Tool by FreakItOut ${version}`;
+  const firstLine = notes.split(/\r?\n/, 1)[0].trim();
+  if (firstLine !== expectedTitle) {
+    problems.push(`RELEASE_NOTES.md: Erste Zeile muss "${expectedTitle}" sein, ist aber "${firstLine}".`);
+  }
+  for (const file of [`Destiny.2.Tool.by.FreakItOut.${version}.exe`, `Destiny.2.Tool.by.FreakItOut.Setup.${version}.exe`]) {
+    const row = new RegExp(`\\|\\s*\`${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\`\\s*\\|`);
+    if (!row.test(notes)) problems.push(`RELEASE_NOTES.md: Downloads-Tabelle enthält ${file} nicht.`);
+  }
+}
+
 // Kopien oder Artefakte der Limited Edition im Projektordner erkennen.
 const skip = new Set(['node_modules', 'dist', '.git']);
 function scan(directory, depth) {

@@ -6,6 +6,38 @@ All notable changes to this project. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the versioning
 follows [Semantic Versioning](https://semver.org/).
 
+## [1.18.3] – 2026-12-05
+
+### Fixed
+
+- **Missing taskbar icon in the Standard Edition** – Windows resolves the
+  taskbar icon through the App User Model ID (AUMID). It was hard-coded to
+  `com.freakitout.destiny2tool` and shared by both editions, so the Standard
+  Edition could show the Lenastheo logo or a generic window icon. The app now
+  reads the ID from each edition's `package.json`; portable builds use the
+  executable path. The main window also applies its icon explicitly from a
+  multi-size ICO.
+- **Tray icon while Destiny 2 is running** – updated to the new logo (light
+  background, green status dot) so it no longer falls back to the old dark
+  variant.
+
+### Changed
+
+- **Bright taskbar icon** – the logo sits on a light, rounded plate with a red
+  accent border and stays clearly visible on the dark taskbar at 16–32 px.
+- **Editions separated** – Standard and Lenastheo have their own app IDs and
+  ICO files; no shared grouping or foreign icon anymore.
+- **Lenastheo icon** – its own multi-size ICO (16–256 px) built from the
+  Lenastheo logo.
+
+### Technical
+
+- New `tools/make-icon-assets.js` generates PNG sizes, the tray icon and the
+  multi-size ICO reproducibly from a 512px master.
+- New `tools/icon-assets-test.js` checks ICO frames, PNG sizes, AUMID logic
+  and `asarUnpack`; it runs in verify, CI and release.
+- `assets/icon.ico` is packed outside the asar via `asarUnpack`.
+
 ## [1.18.2] – 2026-11-28
 
 ### Fixed

@@ -71,6 +71,9 @@ jobs:
       - name: Icon-Cache
         run: npm run test:icons
 
+      - name: Icon-Assets
+        run: node tools/icon-assets-test.js
+
       - name: Startup-Budget
         run: npm run test:perf
 

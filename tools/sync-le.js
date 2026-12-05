@@ -28,6 +28,8 @@ const EDITION_ASSETS = new Set([
   'assets/icon.png',
   'assets/icon-32.png',
   'assets/icon-running.png',
+  'assets/icon.ico',
+  'assets/icon-taskbar.png',
   'assets/logo.png',
   'build/icon.ico',
   'build/icon-source.jpg',

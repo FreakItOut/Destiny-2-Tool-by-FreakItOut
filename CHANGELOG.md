@@ -6,6 +6,40 @@ Alle wichtigen Änderungen an diesem Projekt. Das Format orientiert sich an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Versionierung an
 [Semantic Versioning](https://semver.org/lang/de/).
 
+## [1.18.3] – 2026-12-05
+
+### Behoben
+
+- **Taskleisten-Icon der Standard-Edition fehlte** – Windows bestimmt das
+  Taskleisten-Icon über die App-ID (AUMID). Sie war fest auf
+  `com.freakitout.destiny2tool` gesetzt und wurde von beiden Editionen
+  geteilt, sodass die Standard-Edition unter Umständen das Logo der
+  Lenastheo-Edition oder ein generisches Fenster-Icon zeigte. Die App liest
+  die ID jetzt aus der `package.json` der jeweiligen Edition; portable
+  Builds verwenden den EXE-Pfad. Zusätzlich setzt das Hauptfenster sein
+  Icon explizit aus einem Multi-Size-ICO.
+- **Tray-Icon bei laufendem Destiny 2** – an das neue Logo angepasst
+  (helle Fläche, grüner Statuspunkt), damit es nicht auf die alte dunkle
+  Variante zurückspringt.
+
+### Geändert
+
+- **Helles Taskleisten-Icon** – das Logo liegt auf einer hellen,
+  abgerundeten Fläche mit rotem Akzentrand und ist auf der dunklen
+  Taskleiste auch bei 16–32 px klar erkennbar.
+- **Editionen getrennt** – Standard und Lenastheo haben eigene App-IDs und
+  eigene ICO-Dateien; keine gemeinsame Gruppierung oder fremdes Icon mehr.
+- **Lenastheo-Icon** – eigene Multi-Size-ICO (16–256 px) aus dem
+  Lenastheo-Logo.
+
+### Technik
+
+- Neues Werkzeug `tools/make-icon-assets.js` erzeugt PNG-Größen, das
+  Tray-Icon und Multi-Size-ICO reproduzierbar aus einem 512er-Master.
+- Neuer Test `tools/icon-assets-test.js` prüft ICO-Frames, PNG-Maße,
+  AUMID-Logik und `asarUnpack`; läuft in Verify, CI und Release.
+- `assets/icon.ico` wird per `asarUnpack` außerhalb der asar gepackt.
+
 ## [1.18.2] – 2026-11-28
 
 ### Behoben

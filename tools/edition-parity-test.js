@@ -189,6 +189,7 @@ const BRAND_ASSETS = [
   'assets/icon.png',
   'assets/icon-32.png',
   'assets/icon-running.png',
+  'assets/icon.ico',
   'assets/logo.png',
   'build/icon.ico',
   'streamdeck/com.freakitout.d2tool.sdPlugin/imgs/action.png',

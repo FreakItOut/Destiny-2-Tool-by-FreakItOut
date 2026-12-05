@@ -53,6 +53,7 @@ const ALL = [
   { script: 'test:installer-upgrade', node: 'tools/installer-upgrade-test.js', label: 'Installer-Upgrade', timeout: 180000 },
   { script: 'test:migration', label: 'Daten-Migration', timeout: 120000 },
   { script: 'test:icons', label: 'Icon-Cache', timeout: 120000 },
+  { node: 'tools/icon-assets-test.js', label: 'Icon-Assets', timeout: 120000 },
   { script: 'test:secrets', label: 'Secret-Redaction', timeout: 120000 },
   { script: 'test:ipc-validation', label: 'IPC-Validierung', timeout: 120000 },
   { script: 'test:xur', label: 'Xûr-Fenster', timeout: 120000 },
