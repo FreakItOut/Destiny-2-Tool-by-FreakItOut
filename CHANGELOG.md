@@ -6,6 +6,31 @@ Alle wichtigen Änderungen an diesem Projekt. Das Format orientiert sich an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Versionierung an
 [Semantic Versioning](https://semver.org/lang/de/).
 
+## [1.18.4] – 2026-12-07
+
+### Behoben
+
+- **View/Back öffnete bei ausgeblendetem Overlay das Overlay** – Ist das
+  Overlay im Spiel ausgeblendet, lösen Controller-Tasten keine Aktionen
+  mehr aus. Bisher rief die Standardbelegung `settings` (View/Back) über
+  `showWindow()` das Overlay zurück; auch A-Klicks trafen unsichtbare
+  Bedienelemente. Guide (Overlay umschalten) und L3+R3 bleiben aktiv.
+- **Taskleiste blieb nach dem Schließen des Overlays sichtbar** – Nach dem
+  Ausblenden konnte der Fokus nicht an Destiny 2 zurückgegeben werden,
+  wenn Windows zwischenzeitlich Explorer bzw. die Taskleiste in den
+  Vordergrund geholt hatte. Das Tool erkennt diese Shell-Fenster jetzt
+  und holt das Spiel zurück (drei Versuche, 120/900/2200 ms), ohne bei
+  einem echten Wechsel zu einem anderen Programm den Fokus zu stehlen.
+  Der Logeintrag nennt bei einem Abbruch Vordergrundprozess und
+  Fensterklasse.
+
+### Technik
+
+- E2E deckt den ausgeblendeten Overlay-Zustand ab (View/Back und Klick
+  dürfen nichts auslösen).
+- App-Features-Test prüft die Sperre und die Shell-Ausnahme im
+  Fokus-Skript.
+
 ## [1.18.3] – 2026-12-05
 
 ### Behoben

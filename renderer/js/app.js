@@ -1735,6 +1735,12 @@ function handlePadAction(action, payload) {
   if (settings && typeof settings.updatePadAction === 'function') {
     settings.updatePadAction(padActionLabel(action, payload));
   }
+  // Im Overlay-Modus darf ein ausgeblendetes Overlay keine Controller-
+  // Aktionen auslösen. Sonst öffnet z. B. View/Back (settings) über
+  // api.showWindow() das gerade verborgene Overlay wieder, und Klicks
+  // treffen unsichtbare UI. Guide-Toggle und L3+R3 laufen weiterhin
+  // über controller.js (onToggleOverlay) und bleiben davon unberührt.
+  if (overlayState && overlayState.mode === 'overlay' && overlayState.visible === false) return;
   if (action === 'hide') {
     api.hideOverlay().catch(() => {});
     return;
@@ -1850,6 +1856,10 @@ function handlePadAction(action, payload) {
       break;
   }
 }
+
+// Testhook für E2E: erlaubt den Aufruf einzelner Controller-Aktionen
+// ohne echte Gamepad-Eingabe.
+window.__d2PadAction = handlePadAction;
 
 function updateControllerStatus(status) {
   const connected = Boolean(status && status.connected);

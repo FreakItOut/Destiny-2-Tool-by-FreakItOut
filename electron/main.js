@@ -11208,6 +11208,7 @@ const FOCUS_TYPES = [
   '  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);',
   '  [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr hWnd, bool altTab);',
   '  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);',
+  '  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);',
   '  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();',
   '  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint attach, uint attachTo, bool on);',
   '  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);',
@@ -11278,30 +11279,44 @@ function forceForegroundNative(browserWindow, reason) {
 let nativeGameFocusAt = 0;
 let nativeGameFocusRunning = false;
 
-function focusGameWindow(reason) {
+function focusGameWindow(reason, options = {}) {
   if (SMOKE) return;
   if (nativeGameFocusRunning) return;
   if (Date.now() - nativeGameFocusAt < 500) return;
   nativeGameFocusAt = Date.now();
   nativeGameFocusRunning = true;
   const overlayHwnd = win && !win.isDestroyed() ? hwndOf(win) : 0;
-  // Nur eingreifen, wenn unser Overlay (oder schon das Spiel) im
-  // Vordergrund ist. Hat der Nutzer bewusst zu einem anderen Programm
-  // gewechselt, lassen wir ihn in Ruhe.
+  const allowShell = Boolean(options && options.allowShell);
+  // Nur eingreifen, wenn unser Overlay, das Spiel oder (nur beim
+  // Ausblenden) die Windows-Shell/Taskleiste im Vordergrund ist. Hat der
+  // Nutzer bewusst zu einem anderen Programm gewechselt, lassen wir ihn
+  // in Ruhe.
   const script = focusPrelude().concat([
     `$overlay = [IntPtr]${overlayHwnd}`,
     '$fg = [D2Focus]::GetForegroundWindow()',
+    '$fgPid = 0',
+    '[void][D2Focus]::GetWindowThreadProcessId($fg, [ref]$fgPid)',
+    "$fgName = ''",
+    'if ($fgPid -ne 0) {',
+    '  $fgProc = Get-Process -Id $fgPid -ErrorAction SilentlyContinue',
+    '  if ($fgProc) { $fgName = $fgProc.ProcessName }',
+    '}',
+    '$fgClassBuffer = New-Object System.Text.StringBuilder 256',
+    '[void][D2Focus]::GetClassName($fg, $fgClassBuffer, 256)',
+    '$fgClass = $fgClassBuffer.ToString()',
     "$p = Get-Process -Name 'destiny2' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1",
     'if (-not $p) { exit 2 }',
-    'if ($fg -ne $overlay) {',
-    '  $fgPid = 0',
-    '  [void][D2Focus]::GetWindowThreadProcessId($fg, [ref]$fgPid)',
-    "  $fgName = (Get-Process -Id $fgPid -ErrorAction SilentlyContinue).ProcessName",
-    "  if ($fgName -ne 'destiny2') { exit 3 }",
+    "$shellNames = @('explorer', 'StartMenuExperienceHost', 'ShellExperienceHost', 'SearchHost')",
+    "$shellClasses = @('Shell_TrayWnd', 'Shell_SecondaryTrayWnd', 'Progman', 'WorkerW')",
+    `$allowShell = ${allowShell ? '$true' : '$false'}`,
+    "$allowed = ($fg -eq $overlay) -or ($fgName -eq 'destiny2') -or ($allowShell -and (($shellNames -contains $fgName) -or ($shellClasses -contains $fgClass)))",
+    'if (-not $allowed) {',
+    '  [Console]::Out.WriteLine("$fgName|$fgClass")',
+    '  exit 3',
     '}',
     'if ([D2Focus]::Force([int64]$p.MainWindowHandle)) { exit 0 } else { exit 1 }'
   ]).join('\n');
-  logInfo('Fokus: Spiel zurückholen', { reason });
+  logInfo('Fokus: Spiel zurückholen', { reason, allowShell });
   execFile(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-Command', script],
@@ -11312,7 +11327,12 @@ function focusGameWindow(reason) {
         // Exit-Codes 2/3 sind normale Abbrüche (kein Spiel / anderes
         // Programm im Vordergrund), kein Fehler.
         if (error.code === 2 || error.code === 3) {
-          logInfo('Fokus: Spiel nicht zurückgeholt', { reason, grund: error.code === 2 ? 'Spiel nicht gefunden' : 'anderes Programm im Vordergrund' });
+          const foreground = String(stdout || '').trim();
+          logInfo('Fokus: Spiel nicht zurückgeholt', {
+            reason,
+            grund: error.code === 2 ? 'Spiel nicht gefunden' : 'anderes Programm im Vordergrund',
+            ...(foreground ? { vordergrund: foreground } : {})
+          });
           return;
         }
         logWarn('Fokus: Spiel konnte nicht aktiviert werden', { reason, error: error.message, stderr: String(stderr || '').trim().slice(0, 200) });
@@ -11324,14 +11344,16 @@ function focusGameWindow(reason) {
 }
 
 // Nach dem Ausblenden mehrfach nachfassen: Windows braucht manchmal
-// einen Moment, bis das Spiel wieder Vordergrund ist.
+// einen Moment, bis das Spiel wieder Vordergrund ist. Die Shell-Ausnahme
+// erlaubt den Versuch auch dann, wenn nach win.blur() noch Explorer bzw.
+// die Taskleiste vorn steht; ein echter App-Wechsel bleibt geschützt.
 function scheduleGameRefocus() {
   if (SMOKE) return;
   if (config.get().behavior.refocusGameOnOverlayHide === false) return;
-  for (const delay of [120, 900]) {
+  for (const delay of [120, 900, 2200]) {
     setTimeout(() => {
       if (!win || win.isDestroyed()) return;
-      focusGameWindow(`hide-${delay}ms`);
+      focusGameWindow(`hide-${delay}ms`, { allowShell: true });
     }, delay);
   }
 }

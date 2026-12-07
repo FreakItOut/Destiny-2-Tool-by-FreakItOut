@@ -2723,6 +2723,104 @@ async function run() {
     check('Overlay-Inventar nutzt die Zellbreite', false, String((error && error.message) || error));
   }
 
+  // --- Verstecktes Overlay: keine Controller-Aktionen -------------------
+  // Der echte Renderer (app.js) wird im E2E-Harness nicht geladen.
+  // Deshalb wird die echte handlePadAction-Funktion aus dem Quelltext
+  // entnommen und mit Stubs ausgeführt. So schlägt der Test fehl, wenn
+  // die Hidden-Overlay-Sperre dort entfernt oder verschoben wird.
+  try {
+    const appSource = await (await fetch('/renderer/js/app.js')).text();
+    check('Pad-Action-Testhook registriert', appSource.includes('window.__d2PadAction = handlePadAction;'));
+
+    const start = appSource.indexOf('function handlePadAction(');
+    let end = -1;
+    let depth = 0;
+    let opened = false;
+    if (start >= 0) {
+      for (let i = appSource.indexOf('{', start); i < appSource.length; i += 1) {
+        const ch = appSource[i];
+        if (ch === '{') { depth += 1; opened = true; }
+        else if (ch === '}') {
+          depth -= 1;
+          if (opened && depth === 0) { end = i + 1; break; }
+        }
+      }
+    }
+    if (start < 0 || end < 0) throw new Error('handlePadAction nicht im Quelltext gefunden');
+
+    const calls = { showWindow: 0, settingsOpen: 0, hideOverlay: 0, query: 0 };
+    const overlayState = { mode: 'overlay', visible: true, clickThrough: false, opacity: 0.96 };
+    const settingsModal = document.createElement('div');
+    settingsModal.id = 'settingsModal';
+    settingsModal.classList.add('hidden');
+    document.body.appendChild(settingsModal);
+
+    const padSettings = {
+      updatePadAction: () => {},
+      open: () => {
+        calls.settingsOpen += 1;
+        settingsModal.classList.remove('hidden');
+      }
+    };
+    const padApi = {
+      showWindow: async () => { calls.showWindow += 1; },
+      hideOverlay: async () => { calls.hideOverlay += 1; overlayState.visible = false; },
+      toggleOverlay: async () => { overlayState.visible = !overlayState.visible; },
+      getOverlayState: async () => ({ ...overlayState })
+    };
+    const padAction = new Function(
+      'settings', 'overlayState', 'api', 'padActionLabel',
+      'qs', 'document', 'window', 'CustomEvent', 'anyModalOpen', 'closeTopModal',
+      'toast', 'cfg', 'setConfig', 'notes', 'openRadialMenu',
+      'cycleToolView', 'cycleLoadoutSection', 'cycleInventoryTab',
+      `${appSource.slice(start, end)}\nreturn handlePadAction;`
+    )(
+      padSettings,
+      overlayState,
+      padApi,
+      () => 'Test',
+      () => { calls.query += 1; return null; },
+      { querySelector: () => { calls.query += 1; return null; } },
+      { dispatchEvent: () => {} },
+      class { constructor() { this.defaultPrevented = false; } },
+      () => false,
+      () => false,
+      () => {},
+      {},
+      () => {},
+      { isOpen: () => false, open: () => {}, close: () => {} },
+      () => {},
+      () => false,
+      () => false,
+      () => {}
+    );
+
+    // Overlay einschalten, dann ausblenden (wie beim Spielen).
+    await padApi.toggleOverlay();
+    await padApi.hideOverlay();
+    window.__d2PadAction = padAction;
+    window.__d2PadAction('settings');
+    window.__d2PadAction('click');
+
+    const state = await padApi.getOverlayState();
+    check('Verstecktes Overlay bleibt ausgeblendet', state.visible === false, JSON.stringify(state));
+    check('View/Back öffnet bei verstecktem Overlay kein Fenster',
+      calls.showWindow === 0 && calls.settingsOpen === 0, JSON.stringify(calls));
+    check('Klick trifft bei verstecktem Overlay keine UI', calls.query === 0, JSON.stringify(calls));
+    check('Kein Settings-Modal bei verstecktem Overlay',
+      settingsModal.classList.contains('hidden'));
+
+    // Gegenprobe: bei sichtbarem Overlay darf View/Back weiter öffnen.
+    overlayState.visible = true;
+    window.__d2PadAction('settings');
+    check('Sichtbares Overlay öffnet Einstellungen',
+      calls.showWindow === 1 && calls.settingsOpen === 1, JSON.stringify(calls));
+    settingsModal.remove();
+  } catch (error) {
+    check('Controller-Aktionen bei verstecktem Overlay gesperrt', false,
+      String((error && error.message) || error));
+  }
+
   try {
     for (const tip of document.querySelectorAll('.inventory-tooltip.show, .vc-tooltip.show, #armorPickerTooltip.show, #toolsXurTooltip.show')) {
       tip.classList.remove('show');

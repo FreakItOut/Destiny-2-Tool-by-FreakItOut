@@ -179,6 +179,41 @@ check('Guide-Toggle hat reine Sicherheitsfunktion',
   controller.includes('GUIDE_MIN_HOLD_MS = 90') &&
   controller.includes('snapshot.guideAvailable') &&
   controller.includes('guideToggleAllowed({'));
+{
+  // View/Back (settings) und A (click) dürfen bei verstecktem Overlay
+  // keine Aktionen auslösen – sonst holt api.showWindow() das Overlay
+  // zurück und Klicks treffen unsichtbare UI.
+  const padStart = app.indexOf('function handlePadAction(');
+  const padGuard = app.indexOf("if (overlayState && overlayState.mode === 'overlay' && overlayState.visible === false) return;", padStart);
+  const padUpdate = app.indexOf('settings.updatePadAction', padStart);
+  const padHide = app.indexOf("if (action === 'hide')", padStart);
+  check('Verstecktes Overlay blockiert Controller-Aktionen',
+    padStart >= 0 &&
+    padUpdate > padStart && padUpdate < padGuard &&
+    padGuard > padStart && (padHide < 0 || padGuard < padHide) &&
+    app.includes('window.__d2PadAction = handlePadAction;'));
+}
+{
+  // Nach win.blur() steht oft Explorer/Taskleiste vorn. Nur diese Shell-
+  // Fenster (allowShell) werden beim Refocus übernommen, echte
+  // App-Wechsel bleiben geschützt.
+  const focusStart = main.indexOf('function focusGameWindow(');
+  const scheduleStart = main.indexOf('function scheduleGameRefocus(', focusStart);
+  const scheduleEnd = main.indexOf('let focusLostSince', scheduleStart);
+  const focusBlock = focusStart >= 0 && scheduleStart > focusStart ? main.slice(focusStart, scheduleStart) : '';
+  const scheduleBlock = scheduleStart >= 0 && scheduleEnd > scheduleStart ? main.slice(scheduleStart, scheduleEnd) : '';
+  check('Fokus-Rückgabe erlaubt Shell/Taskleiste',
+    focusBlock.includes('options.allowShell') &&
+    focusBlock.includes('[void][D2Focus]::GetClassName') &&
+    focusBlock.includes("$shellNames = @('explorer'") &&
+    focusBlock.includes("'Shell_TrayWnd'") &&
+    focusBlock.includes('$allowShell') &&
+    focusBlock.includes('[Console]::Out.WriteLine("$fgName|$fgClass")') &&
+    focusBlock.includes('anderes Programm im Vordergrund') &&
+    main.includes('GetClassName(IntPtr hWnd') &&
+    scheduleBlock.includes('{ allowShell: true }') &&
+    scheduleBlock.includes('2200'));
+}
 check('Controller scrollt neue Panels und Dashboard',
   ['.inv-dw-sheet-body', '.inv-dw-body', '.champion-audit', '.loadout-queue-panel', '.inventory-outbox-panel', '.hud-editor', '#dashboardPanel']
     .every((selector) => controller.includes(selector)));

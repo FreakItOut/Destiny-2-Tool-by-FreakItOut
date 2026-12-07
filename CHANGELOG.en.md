@@ -6,6 +6,28 @@ All notable changes to this project. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the versioning
 follows [Semantic Versioning](https://semver.org/).
 
+## [1.18.4] – 2026-12-07
+
+### Fixed
+
+- **View/Back opened the overlay while it was hidden** – When the overlay is
+  hidden in-game, controller buttons no longer trigger actions. Previously the
+  default `settings` binding (View/Back) brought the overlay back through
+  `showWindow()`, and A clicks could hit invisible controls. Guide (toggle
+  overlay) and L3+R3 keep working.
+- **Taskbar stayed visible after closing the overlay** – After hiding, the
+  focus could not be returned to Destiny 2 when Windows had moved Explorer or
+  the taskbar to the foreground. The tool now recognises those shell windows
+  and restores the game (three attempts, 120/900/2200 ms) without stealing
+  focus from a real switch to another app. The log entry names the foreground
+  process and window class when it aborts.
+
+### Technical
+
+- E2E covers the hidden overlay state (View/Back and click must do nothing).
+- App features test checks the guard and the shell exception in the focus
+  script.
+
 ## [1.18.3] – 2026-12-05
 
 ### Fixed
