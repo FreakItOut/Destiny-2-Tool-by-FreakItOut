@@ -475,7 +475,8 @@ const api = {
   xurOpen: async () => { xurOverlayOpened += 1; return { ok: true, open: true }; },
   statsHudOpen: async (payload) => { statsHudPayload = payload; return { ok: true, open: true }; },
   bungieFarming: async () => { farmCalls += 1; return { ok: true, items: [...payload.backpack.c1, ...(farmExtra ? [farmExtra] : [])] }; },
-  bungieTransfer: async () => transferResponse || { ok: true },
+  bungieTransfer: async (request) => { if (request) transferCalls.push({ ...request }); return transferResponse || { ok: true }; },
+  bungiePullPm: async (request) => { if (request) pullPmCalls.push({ ...request }); return pullPmResponse || { ok: true }; },
   bungieEquip: async () => ({ ok: true }),
   bungieInsertPlug: async (request) => {
     insertPlugCalls += 1;
@@ -500,6 +501,9 @@ const api = {
 let farmExtra = null;
 let farmCalls = 0;
 let transferResponse = null;
+const transferCalls = [];
+const pullPmCalls = [];
+let pullPmResponse = null;
 
 let cfg = { bungie: { loadouts: [], itemSort: 'power', favs: {} }, overlay: {} };
 const setConfig = (patch) => { cfg = deepMerge(cfg, patch); };
@@ -2309,6 +2313,146 @@ async function run() {
   try { localStorage.removeItem('d2tool.outbox'); } catch (error) { /* egal */ }
   window.dispatchEvent(new CustomEvent('d2-outbox-change'));
   await wait(60);
+
+  // --- Poststelle-Drop: PullFromPostmaster statt TransferItem (1623) ---
+  // Fake-Daten + Stubs (api.bungiePullPm / api.bungieTransfer oben),
+  // keine echten Bungie-Aufrufe. Der Template-Snapshot (payload)
+  // bleibt dabei bewusst veraltet (Items in der Poststelle) und
+  // simuliert Bungies verzögerte Profil-Spiegelung.
+  try {
+    const helper = window.__d2invTest;
+    const hooksReady = helper && typeof helper.handleDrop === 'function' && typeof helper.getData === 'function' && typeof helper.refresh === 'function';
+    if (!hooksReady) {
+      // LE-Edition läuft gegen ihren eigenen (noch nicht
+      // synchronisierten) Spiegelstand: Ohne den Poststelle-Fix im
+      // Quelltext gibt es die neuen Hooks dort nicht – Block ehrlich
+      // als übersprungen markieren statt zu scheitern. Ist der Fix im
+      // Quelltext, müssen die Hooks aber vorhanden sein.
+      const invSource = await (await fetch('/renderer/js/inventory.js')).text();
+      if (invSource.includes('pullWithRoom(item, ownerCharId)')) throw new Error('Inventar-Test-Hooks (__d2invTest) fehlen trotz Poststelle-Fix im Quelltext');
+      check('Poststelle-Drop (PullFromPostmaster/1623)', true, 'übersprungen: Spiegelstand ohne Poststelle-Fix/Test-Hooks (Sync ausstehend)');
+      throw Object.assign(new Error('skip'), { skipPmBlock: true });
+    }
+    // Endzustand für die folgenden Harness-Schritte (u. a. die
+    // Dialog-Snapshots, die das erste Item-Kachel-Popup des
+    // unveränderten Template-Stands erwarten) am Blockende wieder
+    // herstellen: bekannten Stand sichern.
+    let pmKnownBackup = null;
+    let pmDiffBackup = null;
+    try { pmKnownBackup = localStorage.getItem('d2inv.knownInstances'); } catch (error) { /* egal */ }
+    try { pmDiffBackup = localStorage.getItem('d2inv.snapshotDiff'); } catch (error) { /* egal */ }
+    payload.postmaster.c1 = [
+      weapon(3201, 'i-pm1', 'Poststellen-Gewehr 1', B.KINETIC),
+      weapon(3202, 'i-pm2', 'Poststellen-Gewehr 2', B.KINETIC),
+      weapon(3203, 'i-pm3', 'Poststellen-Gewehr 3', B.KINETIC),
+      weapon(3204, 'i-pm4', 'Poststellen-Gewehr 4', B.KINETIC)
+    ];
+    pullPmCalls.length = 0;
+    transferCalls.length = 0;
+    pullPmResponse = null;
+    transferResponse = null;
+    try { localStorage.removeItem('d2tool.outbox'); } catch (error) { /* egal */ }
+    const localData = () => helper.getData();
+    const inList = (list, id) => (list || []).some((entry) => entry.instanceId === id);
+    const pmOf = (id) => ((localData().postmaster || {}).c1 || []).find((entry) => entry.instanceId === id);
+    await helper.refresh(true);
+    await wait(120);
+
+    // 1. Drop auf den eigenen Charakter: Pull, kein TransferItem.
+    await helper.handleDrop(pmOf('i-pm1'), 'postmaster', 'c1', 'char', 'c1');
+    await wait(80);
+    check('Poststelle-Drop zieht per PullFromPostmaster',
+      pullPmCalls.length === 1 && pullPmCalls[0].itemId === 'i-pm1' && pullPmCalls[0].characterId === 'c1',
+      JSON.stringify(pullPmCalls));
+    check('Poststelle-Drop nutzt kein TransferItem',
+      transferCalls.length === 0, JSON.stringify(transferCalls));
+    check('Poststelle-Item sofort in der Beutetasche',
+      inList(localData().backpack.c1, 'i-pm1') && !inList(localData().postmaster.c1, 'i-pm1') &&
+      Boolean(document.querySelector('#inventoryBody .dinv-tile[data-inv-select="i-pm1"][data-inv-kind="backpack"]')),
+      `backpack=${(localData().backpack.c1 || []).length}`);
+
+    // 2. Drop auf den Tresor: erst Pull, dann Transfer in den Tresor.
+    pullPmCalls.length = 0;
+    transferCalls.length = 0;
+    await helper.refresh(true);
+    await wait(80);
+    await helper.handleDrop(pmOf('i-pm2'), 'postmaster', 'c1', 'vault', '');
+    await wait(80);
+    check('Poststelle→Tresor zieht erst per Pull',
+      pullPmCalls.length === 1 && pullPmCalls[0].itemId === 'i-pm2', JSON.stringify(pullPmCalls));
+    check('Poststelle→Tresor transferiert danach in den Tresor',
+      transferCalls.length === 1 && transferCalls[0].itemId === 'i-pm2' && transferCalls[0].toVault === true && transferCalls[0].characterId === 'c1',
+      JSON.stringify(transferCalls));
+    check('Poststelle-Item landet im Tresor',
+      inList(localData().vault, 'i-pm2') && !inList(localData().postmaster.c1, 'i-pm2') && !inList(localData().backpack.c1, 'i-pm2'),
+      `vault=${(localData().vault || []).length}`);
+
+    // 3. Veralteter Snapshot (Item noch in der Poststelle) darf den
+    //    Zug innerhalb von 10 s nicht zurücksetzen.
+    await helper.refresh(true);
+    await wait(80);
+    await helper.handleDrop(pmOf('i-pm3'), 'postmaster', 'c1', 'char', 'c1');
+    await wait(80);
+    await helper.refresh(true); // Template-Snapshot: i-pm3 noch in der Poststelle
+    await wait(150);
+    check('Veralteter Snapshot setzt Poststelle-Zug nicht zurück',
+      inList(localData().backpack.c1, 'i-pm3') && !inList(localData().postmaster.c1, 'i-pm3') &&
+      Boolean(document.querySelector('#inventoryBody .dinv-tile[data-inv-select="i-pm3"][data-inv-kind="backpack"]')),
+      `pm=${(localData().postmaster.c1 || []).map((entry) => entry.instanceId).join(',')}`);
+
+    // 4. 1623: Item verschwindet, deutsche Meldung, kein Ausgang.
+    //    Der nächste Snapshot spiegelt die Server-Wahrheit (Item weg).
+    payload.postmaster.c1 = payload.postmaster.c1.filter((entry) => entry.instanceId !== 'i-pm4');
+    await helper.refresh(true);
+    await wait(80);
+    // Lokal noch einmal seeden (Snapshot oben ist die Vorlage für den
+    // stillen Refresh nach dem Fehler): Item lokal in die Poststelle.
+    if (!pmOf('i-pm4')) {
+      localData().postmaster.c1 = [...(localData().postmaster.c1 || []), weapon(3204, 'i-pm4', 'Poststellen-Gewehr 4', B.KINETIC)];
+    }
+    const toastsBefore = result.toasts.length;
+    pullPmResponse = { ok: false, error: 'The item requested was not found. (Code 1623)' };
+    await helper.handleDrop(pmOf('i-pm4'), 'postmaster', 'c1', 'char', 'c1');
+    pullPmResponse = null;
+    await wait(500); // stiller Refresh nach 1623 läuft
+    const freshToasts = result.toasts.slice(toastsBefore);
+    let outboxAfter1623 = [];
+    try { outboxAfter1623 = JSON.parse(localStorage.getItem('d2tool.outbox') || '[]'); } catch (error) { outboxAfter1623 = []; }
+    check('1623 entfernt das Item aus der alten Liste',
+      !document.querySelector('#inventoryBody [data-inv-select="i-pm4"]') &&
+      !inList(localData().postmaster.c1, 'i-pm4') && !inList(localData().backpack.c1, 'i-pm4') && !inList(localData().vault, 'i-pm4'),
+      `pm=${(localData().postmaster.c1 || []).map((entry) => entry.instanceId).join(',')}`);
+    check('1623 zeigt deutsche Meldung statt Rohtext',
+      freshToasts.some((text) => /nicht gefunden/i.test(text) && /vermutlich schon verschoben/i.test(text)) &&
+      !freshToasts.some((text) => /The item requested was not found/.test(text)),
+      freshToasts.join(' | '));
+    check('1623 landet nicht im Offline-Ausgang',
+      outboxAfter1623.length === 0, JSON.stringify(outboxAfter1623));
+
+    // Block-Ende: Template- und Anzeigezustand zurücksetzen, damit
+    // spätere Harness-Schritte (Dialog-Snapshots mit dem ersten
+    // Template-Item im Popup) denselben Endzustand sehen wie ohne
+    // diesen Block. Dazu offene Züge verwerfen, Poststelle-Template
+    // leeren, bekannten Stand wiederherstellen und frisch laden.
+    payload.postmaster.c1 = [];
+    if (helper.pendingMoves && typeof helper.pendingMoves.clear === 'function') helper.pendingMoves.clear();
+    try {
+      if (pmKnownBackup == null) localStorage.removeItem('d2inv.knownInstances');
+      else localStorage.setItem('d2inv.knownInstances', pmKnownBackup);
+    } catch (error) { /* egal */ }
+    await helper.refresh(false);
+    await wait(150);
+    try {
+      if (pmDiffBackup == null) localStorage.removeItem('d2inv.snapshotDiff');
+      else localStorage.setItem('d2inv.snapshotDiff', pmDiffBackup);
+      if (pmKnownBackup == null) localStorage.removeItem('d2inv.knownInstances');
+      else localStorage.setItem('d2inv.knownInstances', pmKnownBackup);
+    } catch (error) { /* egal */ }
+  } catch (error) {
+    if (!(error && error.skipPmBlock)) {
+      check('Poststelle-Drop (PullFromPostmaster/1623)', false, String((error && error.message) || error));
+    }
+  }
 
   // --- Dashboard 2.0: Kommandostand mit Prioritäten + Aktionen ---
   let dashOpenedInventory = 0;

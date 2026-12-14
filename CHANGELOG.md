@@ -6,6 +6,31 @@ Alle wichtigen Änderungen an diesem Projekt. Das Format orientiert sich an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Versionierung an
 [Semantic Versioning](https://semver.org/lang/de/).
 
+## [1.18.5] – 2026-12-14
+
+### Behoben
+
+- **Poststelle-Items ließen sich nicht verschieben** – Beim Ziehen aus der
+  Poststelle nutzte das Tool `TransferItem`; Bungie lehnt das für
+  Poststelle-Items mit „The item requested was not found. (Code 1623)“ ab.
+  Jetzt wird zuerst `PullFromPostmaster` verwendet (inkl. Platzschaffen);
+  Tresor und andere Charaktere werden danach korrekt angefahren.
+- **Anzeige blieb nach einem Transfer stehen** – Nach jedem erfolgreichen
+  Teilschritt (auch bei Charakter-zu-Charakter und Tresor-zu-Anlegen) wird
+  die Liste sofort aktualisiert. Ein verzögerter Bungie-Profilstand kann
+  einen frisch ausgeführten Zug 10 Sekunden lang nicht mehr zurücksetzen.
+- **Fehlermeldung 1623** – Wird ein Item bei Bungie nicht mehr gefunden,
+  entfernt das Tool es aus der alten Liste, synchronisiert still nach und
+  zeigt eine deutsche Meldung statt der englischen Rohantwort. Solche
+  Fälle landen nicht mehr im Offline-Ausgang.
+
+### Technik
+
+- E2E deckt Poststelle→Charakter, Poststelle→Tresor, veraltete Snapshots
+  und 1623 ab.
+- App-Features-Test prüft Pull-Pfad, 1623-Behandlung und das
+  Pending-Move-Fenster.
+
 ## [1.18.4] – 2026-12-07
 
 ### Behoben

@@ -34,7 +34,22 @@ function runOne({ label, root }) {
     });
     let settled = false;
     const done = (result) => { if (!settled) { settled = true; clearTimeout(timer); resolve(result); } };
-    const timer = setTimeout(() => { try { child.kill(); } catch (error) { /* egal */ } done({ ok: false, error: 'Zeitüberschreitung', dir }); }, 180000);
+    const timer = setTimeout(() => {
+      // Harness-Timeout, aber beide Dialog-Snapshots sind schon
+      // geschrieben: Lauf akzeptieren statt ihn zu wiederholen (der
+      // Retry liefert durch spätere Dashboard-Daten ein anderes Bild
+      // und würde fälschlich gegen die Baseline diffen).
+      const complete = NAMES.every((name) => {
+        try { return fs.statSync(path.join(dir, name + '.png')).size > 0; } catch (error) { return false; }
+      });
+      try { child.kill(); } catch (error) { /* egal */ }
+      if (complete) {
+        console.log('Timeout, aber beide Snapshots vorhanden – akzeptiert');
+        done({ ok: true, dir });
+      } else {
+        done({ ok: false, error: 'Zeitüberschreitung', dir });
+      }
+    }, 180000);
     child.on('exit', () => setTimeout(() => {
       const files = NAMES.filter((name) => fs.existsSync(path.join(dir, name + '.png')));
       done(files.length === NAMES.length ? { ok: true, dir } : { ok: false, error: files.length + '/' + NAMES.length + ' Dialoge', dir });

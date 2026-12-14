@@ -41,6 +41,44 @@ function check(label, condition, detail) {
 check('Command Palette verdrahtet', app.includes('openCommandPalette') && index.includes('commandPaletteInput'));
 check('Datenstatus-Chip verdrahtet', app.includes('refreshDataStatusChip') && index.includes('dataStatusChip'));
 check('Bungie-Fehlerhinweise', inventory.includes('bungieErrorHint'));
+{
+  // Poststelle-Drops dürfen nie direkt per TransferItem laufen
+  // (Bungie 1623) – sie ziehen zuerst per PullFromPostmaster.
+  const dropStart = inventory.indexOf('async function handleDrop(');
+  const dropEnd = inventory.indexOf('function searchHighlightTerms()', dropStart);
+  const dropBlock = dropStart >= 0 && dropEnd > dropStart ? inventory.slice(dropStart, dropEnd) : '';
+  const hintStart = inventory.indexOf('function bungieErrorHint(');
+  const hintEnd = inventory.indexOf('async function refresh(', hintStart);
+  const hintBlock = hintStart >= 0 && hintEnd > hintStart ? inventory.slice(hintStart, hintEnd) : '';
+  const refreshStart = inventory.indexOf('async function refresh(silent)');
+  const refreshEnd = inventory.indexOf('function confirmAction(', refreshStart);
+  const refreshBlock = refreshStart >= 0 && refreshEnd > refreshStart ? inventory.slice(refreshStart, refreshEnd) : '';
+  check('Poststelle-Drop nutzt Pull-Pfad statt TransferItem',
+    dropBlock.includes("sourceKind === 'postmaster'") &&
+    dropBlock.includes('pullWithRoom(item, ownerCharId)') &&
+    !dropBlock.includes("else if (sourceKind === 'postmaster')") &&
+    dropBlock.indexOf("sourceKind === 'postmaster'") >= 0 &&
+    dropBlock.indexOf('pullWithRoom(item, ownerCharId)') < dropBlock.indexOf('doTransfer(', dropBlock.indexOf("sourceKind === 'postmaster'")) &&
+    dropBlock.includes('moveLocally(item, false, ownerCharId)') &&
+    dropBlock.includes('rememberPendingMove'),
+    dropBlock.slice(0, 120));
+  check('1623 wird erkannt und deutsch gemeldet',
+    inventory.includes('function isNotFoundError(') &&
+    inventory.includes('not found|1623') &&
+    hintBlock.includes('isNotFoundError') &&
+    hintBlock.includes('Item wurde nicht gefunden') &&
+    inventory.includes("handleNotFound(item, 'Transfer')") &&
+    inventory.includes("handleNotFound(item, 'Ausrüsten')") &&
+    inventory.includes('function handleNotFound('));
+  check('pendingMoves-Fenster in refresh()',
+    inventory.includes('const pendingMoves = new Map()') &&
+    inventory.includes('PENDING_MOVE_MS = 10000') &&
+    inventory.includes('function applyPendingMoves()') &&
+    inventory.includes('function rememberPendingMove(') &&
+    refreshBlock.includes('data = result') &&
+    refreshBlock.includes('applyPendingMoves()') &&
+    refreshBlock.indexOf('data = result') < refreshBlock.indexOf('applyPendingMoves()'));
+}
 check('In-Game-Drift erkannt', inventory.includes('syncBadge') && inventory.includes('Drift'));
 check('Godroll-Near-Miss-Erklärung', inventory.includes('Fast-Godroll') && inventory.includes('nearGodRoll.missing'));
 check('Multi-Build-Ziele', tools.includes('renderMultiBuildTargets') && tools.includes('buildTargets'));

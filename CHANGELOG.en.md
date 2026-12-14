@@ -6,6 +6,29 @@ All notable changes to this project. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the versioning
 follows [Semantic Versioning](https://semver.org/).
 
+## [1.18.5] – 2026-12-14
+
+### Fixed
+
+- **Postmaster items could not be moved** – Dragging from the postmaster used
+  `TransferItem`; Bungie rejects that for postmaster items with "The item
+  requested was not found. (Code 1623)". The tool now uses
+  `PullFromPostmaster` first (including making room); the vault and other
+  characters are handled afterwards.
+- **The list stayed stale after a transfer** – After every successful partial
+  step (including character-to-character and vault-to-equip) the list updates
+  immediately. A delayed Bungie profile can no longer revert a fresh move for
+  10 seconds.
+- **Error 1623** – If Bungie no longer finds an item, the tool removes it from
+  the old list, silently resyncs and shows a German message instead of the raw
+  English response. These cases no longer go to the offline outbox.
+
+### Technical
+
+- E2E covers postmaster→character, postmaster→vault, stale snapshots and 1623.
+- App features test checks the pull path, the 1623 handling and the
+  pending-move window.
+
 ## [1.18.4] – 2026-12-07
 
 ### Fixed

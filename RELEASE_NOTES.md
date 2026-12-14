@@ -1,4 +1,4 @@
-# Destiny 2 Tool by FreakItOut 1.18.4
+# Destiny 2 Tool by FreakItOut 1.18.5
 
 [Deutsch](#deutsch) · [English](#english)
 
@@ -6,19 +6,20 @@
 
 ## Deutsch
 
-Version 1.18.4 behebt zwei Controller-/Overlay-Fehler: Das ausgeblendete Overlay reagiert nicht mehr auf Controller-Tasten, und die Windows-Taskleiste verschwindet nach dem Schließen wieder hinter Destiny 2.
+Version 1.18.5 behebt das Verschieben aus der Poststelle und die anschließende Fehlermeldung „The item requested was not found. (Code 1623)“.
 
-### Behoben in 1.18.4
+### Behoben in 1.18.5
 
-- **View/Back öffnete das Overlay** – Bei ausgeblendetem Overlay lösen Controller-Tasten keine Aktionen mehr aus. Die Standardbelegung `settings` (View/Back) holte das Overlay bisher über `showWindow()` zurück; auch A-Klicks trafen unsichtbare Bedienelemente. Guide und L3+R3 schalten das Overlay weiterhin um.
-- **Taskleiste blieb sichtbar** – Nach dem Ausblenden blieb die Windows-Taskleiste über dem randlosen Spiel, wenn Explorer bzw. die Taskleiste kurz den Vordergrund hatten. Das Tool erkennt diese Shell-Fenster jetzt und holt Destiny 2 zurück (drei Versuche). Bei einem echten Wechsel zu einem anderen Programm wird der Fokus weiterhin nicht gestohlen.
+- **Poststelle-Items verschieben** – Ziehen aus der Poststelle nutzt jetzt `PullFromPostmaster` statt `TransferItem`. Bungie lehnt `TransferItem` für Poststelle-Items mit 1623 ab. Tresor und andere Charaktere funktionieren weiterhin, inklusive Platzschaffen in der Beutetasche.
+- **Anzeige aktualisiert sich sofort** – Nach jedem erfolgreichen Teilschritt wird die Liste direkt aktualisiert. Ein verzögerter Bungie-Profilstand setzt einen frischen Zug 10 Sekunden lang nicht mehr zurück.
+- **1623 sauber behandelt** – Ist ein Item bei Bungie nicht mehr auffindbar, wird es aus der alten Liste entfernt, still neu synchronisiert und eine deutsche Meldung angezeigt. Kein Offline-Ausgang, keine englische Rohmeldung.
 
 ### Downloads
 
 | Datei | Inhalt |
 | --- | --- |
-| `Destiny.2.Tool.by.FreakItOut.1.18.4.exe` | Portable Version, keine Installation nötig |
-| `Destiny.2.Tool.by.FreakItOut.Setup.1.18.4.exe` | Installer |
+| `Destiny.2.Tool.by.FreakItOut.1.18.5.exe` | Portable Version, keine Installation nötig |
+| `Destiny.2.Tool.by.FreakItOut.Setup.1.18.5.exe` | Installer |
 | `com.freakitout.d2tool.streamDeckPlugin` | Optionales Stream-Deck-Plugin |
 | `streamdeck-profile.json` | Passende Stream-Deck-Belegung |
 | `sbom.cdx.json` | Software-Stückliste (CycloneDX) |
@@ -26,7 +27,7 @@ Version 1.18.4 behebt zwei Controller-/Overlay-Fehler: Das ausgeblendete Overlay
 
 GitHub ersetzt Leerzeichen in Dateinamen durch Punkte. Die Prüfsummen in
 `SHA256SUMS.txt` beziehen sich auf die Originalnamen
-(`Destiny 2 Tool by FreakItOut 1.18.4.exe`).
+(`Destiny 2 Tool by FreakItOut 1.18.5.exe`).
 
 ### Voraussetzungen
 
@@ -39,7 +40,6 @@ GitHub ersetzt Leerzeichen in Dateinamen durch Punkte. Die Prüfsummen in
 
 - Die EXEs sind **nicht signiert**. Windows SmartScreen kann beim ersten Start eine Warnung anzeigen.
 - Die portable Version legt ihre Daten im Ordner `Daten` neben der EXE ab (inkl. Konfiguration und verschlüsselter Zugangsdaten). Beim Kopieren den `Daten`-Ordner mitnehmen.
-- Bleibt die Taskleiste nach dem Schließen sichtbar, prüfe, ob Destiny 2 wirklich im randlosen Fenstermodus läuft. Im Fenstermodus bleibt die Taskleiste systembedingt sichtbar.
 - Prüfsummen: `SHA256SUMS.txt` herunterladen und z. B. mit `Get-FileHash .\Datei.exe -Algorithm SHA256` vergleichen.
 - Vollständige Anleitung: [README](https://github.com/FreakItOut/Destiny-2-Tool-by-FreakItOut/blob/main/README.md) · Änderungen: [CHANGELOG](https://github.com/FreakItOut/Destiny-2-Tool-by-FreakItOut/blob/main/CHANGELOG.md).
 
@@ -51,19 +51,20 @@ Das Repository und die Release-Pakete enthalten keine API-Keys, OAuth-Tokens, Cl
 
 ## English
 
-Version 1.18.4 fixes two controller/overlay issues: the hidden overlay no longer reacts to controller buttons, and the Windows taskbar disappears behind Destiny 2 again after closing the overlay.
+Version 1.18.5 fixes moving items out of the postmaster and the following error "The item requested was not found. (Code 1623)".
 
-### Fixed in 1.18.4
+### Fixed in 1.18.5
 
-- **View/Back opened the overlay** – While the overlay is hidden, controller buttons no longer trigger actions. The default `settings` binding (View/Back) used to bring the overlay back through `showWindow()`, and A clicks could hit invisible controls. Guide and L3+R3 still toggle the overlay.
-- **Taskbar stayed visible** – After hiding, the Windows taskbar stayed over the borderless game when Explorer or the taskbar briefly had the foreground. The tool now recognises those shell windows and restores Destiny 2 (three attempts). It still does not steal focus on a real switch to another app.
+- **Moving postmaster items** – Dragging from the postmaster now uses `PullFromPostmaster` instead of `TransferItem`. Bungie rejects `TransferItem` for postmaster items with 1623. The vault and other characters keep working, including making room in the backpack.
+- **The list updates immediately** – After every successful partial step the list updates right away. A delayed Bungie profile no longer reverts a fresh move for 10 seconds.
+- **1623 handled cleanly** – If Bungie no longer finds an item, it is removed from the old list, silently resynced and a German message is shown. No offline outbox entry, no raw English message.
 
 ### Downloads
 
 | File | Content |
 | --- | --- |
-| `Destiny.2.Tool.by.FreakItOut.1.18.4.exe` | Portable version, no installation required |
-| `Destiny.2.Tool.by.FreakItOut.Setup.1.18.4.exe` | Installer |
+| `Destiny.2.Tool.by.FreakItOut.1.18.5.exe` | Portable version, no installation required |
+| `Destiny.2.Tool.by.FreakItOut.Setup.1.18.5.exe` | Installer |
 | `com.freakitout.d2tool.streamDeckPlugin` | Optional Stream Deck plugin |
 | `streamdeck-profile.json` | Matching Stream Deck profile |
 | `sbom.cdx.json` | Software bill of materials (CycloneDX) |
@@ -71,7 +72,7 @@ Version 1.18.4 fixes two controller/overlay issues: the hidden overlay no longer
 
 GitHub replaces spaces in file names with dots. The checksums in
 `SHA256SUMS.txt` refer to the original names
-(`Destiny 2 Tool by FreakItOut 1.18.4.exe`).
+(`Destiny 2 Tool by FreakItOut 1.18.5.exe`).
 
 ### Requirements
 
@@ -84,7 +85,6 @@ GitHub replaces spaces in file names with dots. The checksums in
 
 - The executables are **not code-signed**. Windows SmartScreen may show a warning on first start.
 - The portable version stores its data in the `Daten` folder next to the EXE (including configuration and encrypted credentials). Copy that folder along with the EXE.
-- If the taskbar stays visible after closing, check that Destiny 2 really runs in borderless windowed mode. In windowed mode the taskbar stays visible by design.
 - Checksums: download `SHA256SUMS.txt` and compare with e.g. `Get-FileHash .\File.exe -Algorithm SHA256`.
 - Full guide: [README.en.md](https://github.com/FreakItOut/Destiny-2-Tool-by-FreakItOut/blob/main/README.en.md) · Changes: [CHANGELOG.en.md](https://github.com/FreakItOut/Destiny-2-Tool-by-FreakItOut/blob/main/CHANGELOG.en.md).
 

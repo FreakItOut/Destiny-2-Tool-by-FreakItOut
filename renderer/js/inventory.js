@@ -1486,7 +1486,11 @@ export function createInventory(ctx) {
         if (result && result.ok) {
           okCount += 1;
           moveLocally(entry.item, true, entry.owner);
+          rememberPendingMove(entry.item, { kind: 'vault' });
           results.push({ ok: true, text: `${entry.item.name} → Tresor` });
+        } else if (result && isNotFoundError(result.error)) {
+          removeItemEverywhere(entry.item);
+          results.push({ ok: false, text: `${entry.item.name}: Item wurde nicht gefunden – vermutlich schon verschoben.` });
         } else {
           results.push({ ok: false, text: `${entry.item.name}: ${(result && result.error) || 'Transfer fehl'}` });
         }
@@ -1792,6 +1796,16 @@ export function createInventory(ctx) {
   // sie in automatischen Refreshes aus. Manuelles Aktualisieren
   // (Nutzer-Klick) holt die volle Bungie-Wahrheit.
   const sessionPulledPm = new Set();
+  // Frisch ausgeführte Züge (Transfer/Pull/Equip): Bungie spiegelt
+  // Profile nach Aktions-Requests verzögert. Damit ein veralteter
+  // Refresh-Snapshot den lokalen Stand nicht zurücksetzt, merken wir
+  // uns das Ziel je Item für 10 s und wenden es in refresh() erneut
+  // an, bis der Server-Snapshot das Item selbst am Ziel zeigt.
+  const PENDING_MOVE_MS = 10000;
+  const pendingMoves = new Map();
+  function isNotFoundError(message) {
+    return /not found|1623/i.test(String(message || ''));
+  }
   // Rückgängig-Stapel (max. 3 Loadout-Anwendungen inkl. Mods).
   const undoStack = [];
   let loadoutFileInput = null;
@@ -2441,6 +2455,11 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
   if (window.__D2_E2E) {
     window.__d2invTest = {
       chunkPlan,
+      handleDrop,
+      refresh,
+      getData: () => data,
+      isNotFoundError,
+      pendingMoves,
       chunkHtml(count, key = 'e2e:chunk') {
         const items = Array.from({ length: count }, (_, index) => ({
           hash: 900000 + index,
@@ -2756,6 +2775,128 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     }
     equipped.push(item);
     data.equipped[characterId] = equipped;
+  }
+
+  // Aktueller Ort eines Items in den lokalen Listen (Vault/Beutel/
+  // angelegt/Poststelle). Sucht direkt in den Listen, damit frische
+  // Snapshots und lokale Züge ohne Index-Aktualisierung stimmen.
+  function findItemLocation(instanceId) {
+    if (!data || !instanceId) return null;
+    const byId = (entry) => entry && String(entry.instanceId || '') === String(instanceId);
+    const vault = (data.vault || []).find(byId);
+    if (vault) return { kind: 'vault', characterId: '', item: vault, list: data.vault };
+    for (const [characterId, list] of Object.entries(data.backpack || {})) {
+      const found = (list || []).find(byId);
+      if (found) return { kind: 'backpack', characterId, item: found, list };
+    }
+    for (const [characterId, list] of Object.entries(data.equipped || {})) {
+      const found = (list || []).find(byId);
+      if (found) return { kind: 'equipped', characterId, item: found, list };
+    }
+    for (const [characterId, list] of Object.entries(data.postmaster || {})) {
+      const found = (list || []).find(byId);
+      if (found) return { kind: 'postmaster', characterId, item: found, list };
+    }
+    return null;
+  }
+
+  // Item aus allen lokalen Listen entfernen (1623 = existiert bei
+  // Bungie nicht mehr an der alten Position).
+  function removeItemEverywhere(itemOrId) {
+    if (!data || !itemOrId) return;
+    const instanceId = typeof itemOrId === 'string' ? itemOrId : itemOrId.instanceId;
+    const matches = (entry) => instanceId
+      ? entry && String(entry.instanceId || '') === String(instanceId)
+      : entry === itemOrId;
+    data.vault = (data.vault || []).filter((entry) => !matches(entry));
+    for (const key of Object.keys(data.backpack || {})) {
+      data.backpack[key] = (data.backpack[key] || []).filter((entry) => !matches(entry));
+    }
+    for (const key of Object.keys(data.equipped || {})) {
+      data.equipped[key] = (data.equipped[key] || []).filter((entry) => !matches(entry));
+    }
+    for (const key of Object.keys(data.postmaster || {})) {
+      data.postmaster[key] = (data.postmaster[key] || []).filter((entry) => !matches(entry));
+    }
+  }
+
+  // Ziel eines frisch ausgeführten Zuges für das 10-s-Fenster merken.
+  // Ziel: { kind: 'vault' } | { kind: 'backpack'|'equipped', characterId }.
+  function rememberPendingMove(item, target) {
+    if (!item || !item.instanceId || !target || !target.kind) return;
+    const now = Date.now();
+    for (const [key, pending] of [...pendingMoves.entries()]) {
+      if (now - Number(pending.at || 0) > PENDING_MOVE_MS) pendingMoves.delete(key);
+    }
+    pendingMoves.set(String(item.instanceId), {
+      kind: target.kind,
+      characterId: String(target.characterId || ''),
+      at: Date.now()
+    });
+  }
+
+  function pendingTargetMatches(location, pending) {
+    if (!location || !pending) return false;
+    if (pending.kind === 'vault') return location.kind === 'vault';
+    if (pending.kind === 'backpack') {
+      return location.kind === 'backpack' && String(location.characterId) === String(pending.characterId);
+    }
+    if (pending.kind === 'equipped') {
+      return location.kind === 'equipped' && String(location.characterId) === String(pending.characterId);
+    }
+    return false;
+  }
+
+  // Offene Züge (max. 10 s alt) auf den frischen Snapshot anwenden:
+  // Item aus der im veralteten Snapshot noch gezeigten alten Liste an
+  // das gemerkte Ziel legen. Eintrag löschen, sobald der Snapshot das
+  // Item bereits am Ziel zeigt (oder das Fenster abgelaufen ist).
+  function applyPendingMoves() {
+    if (!data || !pendingMoves.size) return;
+    const now = Date.now();
+    for (const [instanceId, pending] of [...pendingMoves.entries()]) {
+      if (now - Number(pending.at || 0) > PENDING_MOVE_MS) {
+        pendingMoves.delete(instanceId);
+        continue;
+      }
+      const location = findItemLocation(instanceId);
+      if (!location) continue; // Snapshot zeigt das Item (noch) gar nicht.
+      if (pendingTargetMatches(location, pending)) {
+        pendingMoves.delete(instanceId);
+        continue;
+      }
+      const item = location.item;
+      const index = location.list.indexOf(item);
+      if (index >= 0) location.list.splice(index, 1);
+      if (pending.kind === 'vault') {
+        data.vault = data.vault || [];
+        if (!data.vault.some((entry) => entry.instanceId === item.instanceId)) data.vault.push(item);
+      } else if (pending.kind === 'equipped') {
+        equipLocally(item, pending.characterId);
+      } else {
+        data.backpack = data.backpack || {};
+        const list = (data.backpack[pending.characterId] = data.backpack[pending.characterId] || []);
+        if (!list.some((entry) => entry.instanceId === item.instanceId)) list.push(item);
+      }
+    }
+  }
+
+  // 1623 sauber behandeln: Item ist bei Bungie nicht (mehr) an der
+  // alten Position. Lokal entfernen, deutschen Hinweis statt der
+  // englischen Rohmeldung zeigen, stillen Refresh (Server-Wahrheit)
+  // anstoßen. Kein Offline-Ausgang für diesen Fall.
+  function handleNotFound(item, title) {
+    if (!item) return;
+    if (item.instanceId) pendingMoves.delete(String(item.instanceId));
+    removeItemEverywhere(item);
+    selectedItem = null;
+    closePopup();
+    render();
+    syncToolsView();
+    const text = 'Item wurde nicht gefunden – vermutlich schon verschoben. Anzeige wird aktualisiert.';
+    toast(text, 'warning', 3400);
+    showResult(title || 'Transfer', [{ ok: false, text }]);
+    void refresh(true).catch(() => {});
   }
 
   // ---------- Offline-Ausgang (Transfers und Ausrüsten) ----------
@@ -3210,10 +3351,21 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       if (result && result.ok) {
         done += 1;
         report.push({ ok: true, text: outboxLabel(entry) });
+        const movedId = entry.payload && entry.payload.itemId;
+        if (movedId && (entry.kind === 'transfer' || entry.kind === 'equip')) {
+          rememberPendingMove({ instanceId: movedId }, entry.kind === 'equip'
+            ? { kind: 'equipped', characterId: entry.characterId || entry.payload.characterId }
+            : (entry.toVault ? { kind: 'vault' } : { kind: 'backpack', characterId: entry.characterId || entry.payload.characterId }));
+        }
         continue;
       }
       const message = (result && result.error) || 'Aktion fehlgeschlagen.';
-      if (outboxRetryable(message)) {
+      if (isNotFoundError(message)) {
+        // Gilt nicht für den Offline-Ausgang: Item ist weg, nicht
+        // erneut senden. Deutsche Meldung statt Rohtext.
+        if (entry.payload && entry.payload.itemId) removeItemEverywhere(entry.payload.itemId);
+        report.push({ ok: false, text: `${outboxLabel(entry)}: Item wurde nicht gefunden – vermutlich schon verschoben.` });
+      } else if (outboxRetryable(message)) {
         const tries = (Number(entry.tries) || 0) + 1;
         const backoff = Math.min(5 * 60 * 1000, 1500 * (2 ** Math.min(tries, 8)));
         remaining.push({ ...entry, lastError: message, tries, nextTryAt: Date.now() + backoff });
@@ -3263,12 +3415,14 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       toast(toVault ? 'Item in den Tresor gelegt.' : 'Item zum Charakter geholt.', 'success', 1600);
       hideResult();
       moveLocally(item, toVault, characterId);
+      rememberPendingMove(item, toVault ? { kind: 'vault' } : { kind: 'backpack', characterId });
       selectedItem = null;
       closePopup();
       render();
       syncToolsView();
     } else {
       const msg = (result && result.error) || 'Übertragung fehlgeschlagen.';
+      if (isNotFoundError(msg)) { handleNotFound(item, 'Transfer'); return; }
       if (outboxRetryable(msg)) {
         const count = enqueueOutbox({
           kind: 'transfer', payload, toVault, characterId,
@@ -3304,12 +3458,14 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       toast('Item angelegt.', 'success', 1600);
       hideResult();
       equipLocally(item, characterId);
+      rememberPendingMove(item, { kind: 'equipped', characterId });
       selectedItem = null;
       closePopup();
       render();
       syncToolsView();
     } else {
       const msg = (result && result.error) || 'Ausrüsten fehlgeschlagen.';
+      if (isNotFoundError(msg)) { handleNotFound(item, 'Ausrüsten'); return; }
       if (outboxRetryable(msg)) {
         const count = enqueueOutbox({
           kind: 'equip', payload, characterId,
@@ -3344,7 +3500,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     let result = await doPull();
     if (result && result.ok) return { pulled: true };
     const message = String((result && result.error) || 'Transfer fehl');
-    if (/not found/i.test(message)) return { gone: true };
+    if (isNotFoundError(message)) return { gone: true };
     // Bungie-1642: "There are no item slots available to transfer
     // this item." = Beutetaschen-Slots voll → Platz schaffen und
     // den Pull wiederholen (DIM move-aside).
@@ -3357,15 +3513,20 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     const candidate = bpList[0];
     if (!candidate) return { failed: true, message };
     const stash = await api.bungieTransfer({ itemHash: candidate.hash, itemId: candidate.instanceId, stackSize: 1, toVault: true, characterId, membershipType: data.membershipType });
-    if (!stash || !stash.ok) return { failed: true, message: `${message} (Platz schaffen fehl: ${(stash && stash.error) || '?'})` };
+    if (!stash || !stash.ok) {
+      const stashMessage = String((stash && stash.error) || '?');
+      if (isNotFoundError(stashMessage)) removeItemEverywhere(candidate);
+      return { failed: true, message: `${message} (Platz schaffen fehl: ${isNotFoundError(stashMessage) ? 'Item wurde nicht gefunden – vermutlich schon verschoben.' : stashMessage})` };
+    }
     moveLocally(candidate, true, characterId);
+    rememberPendingMove(candidate, { kind: 'vault' });
     render();
     syncToolsView();
     await new Promise((resolve) => setTimeout(resolve, 400));
     result = await doPull();
     if (result && result.ok) return { pulled: true, madeRoom: candidate.name };
     const message2 = String((result && result.error) || 'Transfer fehl');
-    if (/not found/i.test(message2)) return { gone: true };
+    if (isNotFoundError(message2)) return { gone: true };
     return { failed: true, message: message2 };
   }
 
@@ -3395,15 +3556,16 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
           if (index >= 0) pmList.splice(index, 1);
           const bpList = (data.backpack[characterId] = data.backpack[characterId] || []);
           if (item.instanceId && !bpList.some((e) => e.instanceId === item.instanceId)) bpList.push(item);
+          rememberPendingMove(item, { kind: 'backpack', characterId });
           render();
+          syncToolsView();
         } else if (outcome.gone) {
-          // „not found" von Bungie = das Item existiert nicht mehr in
-          // der Poststelle - die Anzeige bereinigen.
-          const pmList = data.postmaster[characterId] || [];
-          const index = pmList.indexOf(item);
-          if (index >= 0) pmList.splice(index, 1);
+          // „not found" (1623) von Bungie = das Item existiert nicht
+          // mehr in der Poststelle - die Anzeige bereinigen.
+          removeItemEverywhere(item);
           if (item.instanceId) sessionPulledPm.add(item.instanceId);
           render();
+          syncToolsView();
           entries.push({ ok: true, text: `${item.name}: war bereits weg — Anzeige bereinigt` });
           done += 1;
         } else {
@@ -3505,6 +3667,66 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
   }
 
   async function handleDrop(item, sourceKind, sourceOwner, targetKind, targetId) {
+    if (!item || !data) return;
+    // Poststelle: TransferItem kann Poststelle-Items nicht anfassen
+    // (1623 „not found"). Erst per PullFromPostmaster einsammeln
+    // (pullWithRoom schafft dabei Platz), dann das Ziel anwenden.
+    if (sourceKind === 'postmaster') {
+      const ownerCharId = sourceOwner || (data.characters && data.characters[0] && data.characters[0].id) || '';
+      if (!ownerCharId) return;
+      if (targetKind !== 'vault' && targetKind !== 'char') return;
+      if (targetKind === 'char' && !targetId) return;
+      const outcome = await pullWithRoom(item, ownerCharId);
+      if (outcome.gone) { handleNotFound(item, 'Poststelle'); return; }
+      if (!outcome.pulled) {
+        const text = outcome.message || 'Poststelle-Transfer fehlgeschlagen.';
+        if (isNotFoundError(text)) handleNotFound(item, 'Poststelle');
+        else toast(text, 'error', 3200);
+        return;
+      }
+      // Optimistisch sofort anzeigen: Poststelle → Beutetasche des
+      // Besitzers (Bungie spiegelt Profile nach Aktionen verzögert).
+      if (item.instanceId) {
+        sessionPulledPm.add(item.instanceId);
+        moveLocally(item, false, ownerCharId);
+        rememberPendingMove(item, { kind: 'backpack', characterId: ownerCharId });
+      } else {
+        const pmList = (data.postmaster && data.postmaster[ownerCharId]) || [];
+        const index = pmList.indexOf(item);
+        if (index >= 0) pmList.splice(index, 1);
+      }
+      render();
+      syncToolsView();
+      if (targetKind === 'char' && targetId === ownerCharId) {
+        toast('Item aus der Poststelle geholt.', 'success', 1600);
+        return;
+      }
+      if (targetKind === 'vault') {
+        await doTransfer(item, true, ownerCharId);
+        return;
+      }
+      // Anderer Charakter: erst in den Tresor, dann zum Ziel – mit
+      // lokalem Update nach JEDEM erfolgreichen Schritt.
+      const stash = await api.bungieTransfer({
+        itemHash: item.hash, itemId: item.instanceId, stackSize: 1,
+        toVault: true, characterId: ownerCharId, membershipType: data.membershipType
+      });
+      if (stash && stash.ok) {
+        if (item.instanceId) {
+          moveLocally(item, true, ownerCharId);
+          rememberPendingMove(item, { kind: 'vault' });
+        }
+        render();
+        syncToolsView();
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        await doTransfer(item, false, targetId);
+      } else if (stash && isNotFoundError(stash.error)) {
+        handleNotFound(item, 'Transfer');
+      } else {
+        toast((stash && stash.error) || 'In den Tresor legen fehlgeschlagen.', 'error', 3200);
+      }
+      return;
+    }
     if (targetKind === 'vault') {
       if (sourceKind === 'vault') { toast('Item ist bereits im Tresor.', 'info', 1500); return; }
       await doTransfer(item, true, sourceOwner || (data && data.characters && data.characters[0] && data.characters[0].id) || '');
@@ -3519,13 +3741,19 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
           toVault: true, characterId: sourceOwner, membershipType: data.membershipType
         });
         if (stash && stash.ok) {
+          // Lokalen Stand sofort nach dem ersten Schritt zeigen –
+          // scheitert der zweite, steht das Item korrekt im Tresor.
+          moveLocally(item, true, sourceOwner);
+          rememberPendingMove(item, { kind: 'vault' });
+          render();
+          syncToolsView();
           await new Promise((resolve) => setTimeout(resolve, 400));
           await doTransfer(item, false, targetId);
+        } else if (stash && isNotFoundError(stash.error)) {
+          handleNotFound(item, 'Transfer');
         } else {
           toast((stash && stash.error) || 'In den Tresor legen fehlgeschlagen.', 'error', 3200);
         }
-      } else if (sourceKind === 'postmaster') {
-        await doTransfer(item, false, targetId);
       } else {
         toast('Item ist bereits bei diesem Hüter.', 'info', 1500);
       }
@@ -4940,10 +5168,18 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       }
       return;
     }
-    if (action === 'to-vault') {
-      await doTransfer(item, true, target || (data && data.characters && data.characters[0] && data.characters[0].id) || '');
-    } else if (action === 'to-char') {
-      await doTransfer(item, false, target);
+    if (action === 'to-vault' || action === 'to-char') {
+      if (selectedItem.kind === 'postmaster') {
+        // Poststelle nie per TransferItem anfassen (1623) – die
+        // Drop-Kette zieht zuerst per PullFromPostmaster.
+        await handleDrop(item, 'postmaster', String(selectedItem.owner || ''),
+          action === 'to-vault' ? 'vault' : 'char',
+          action === 'to-vault' ? '' : (target || String(selectedItem.owner || '')));
+      } else if (action === 'to-vault') {
+        await doTransfer(item, true, target || (data && data.characters && data.characters[0] && data.characters[0].id) || '');
+      } else {
+        await doTransfer(item, false, target);
+      }
     } else if (action === 'equip') {
       await doEquip(item, target);
     } else if (action === 'equip-from-vault') {
@@ -4953,8 +5189,16 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
         toVault: false, characterId: target, membershipType: data.membershipType
       });
       if (transfer && transfer.ok) {
+        // Lokalen Stand sofort zeigen (Tresor → Beutetasche), bevor
+        // der Equip-Schritt läuft – scheitert er, stimmt die Anzeige.
+        moveLocally(item, false, target);
+        rememberPendingMove(item, { kind: 'backpack', characterId: target });
+        render();
+        syncToolsView();
         await new Promise((resolve) => setTimeout(resolve, 400));
         await doEquip(item, target);
+      } else if (transfer && isNotFoundError(transfer.error)) {
+        handleNotFound(item, 'Transfer');
       } else {
         toast((transfer && transfer.error) || 'Übertragung fehlgeschlagen.', 'error', 3200);
       }
@@ -5206,6 +5450,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
         setToolsData(result);
         const ts = (value) => { const t = Date.parse(String(value || '')); return Number.isFinite(t) ? t : 0; };
         (data.characters || []).sort((a, b) => ts(b.lastPlayed) - ts(a.lastPlayed));
+        applyPendingMoves();
         if (data.postmaster && sessionPulledPm.size) {
           for (const [id, list] of Object.entries(data.postmaster)) {
             data.postmaster[id] = (list || []).filter((item) => !sessionPulledPm.has(item.instanceId));
@@ -5224,8 +5469,19 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
         });
         if (r && r.ok) {
           moveLocally(item, true, farmingCharId);
+          rememberPendingMove(item, { kind: 'vault' });
+          if (!isHidden()) { render(); syncToolsView(); }
           farmingSeen.add(item.instanceId);
           farmingFailures.delete(item.instanceId);
+          moved += 1;
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        } else if (r && isNotFoundError(r.error)) {
+          // 1623: Item ist weg – lokal bereinigen statt endlos zu
+          // versuchen, Anzeige ohne Rohfehler aktualisieren.
+          removeItemEverywhere(item);
+          farmingSeen.add(item.instanceId);
+          farmingFailures.delete(item.instanceId);
+          if (!isHidden()) { render(); syncToolsView(); }
           moved += 1;
           await new Promise((resolve) => setTimeout(resolve, 300));
         } else {
@@ -8562,6 +8818,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
 
   function bungieErrorHint(message) {
     const text = String(message || '');
+    if (isNotFoundError(text)) return 'Item wurde nicht gefunden – vermutlich schon verschoben. Anzeige wird aktualisiert.';
     if (/429|rate.?limit|zu viele anfragen/i.test(text)) return 'Bungie begrenzt gerade die Anfragen. In 1–2 Minuten erneut versuchen.';
     if (/maintenance|wartung/i.test(text)) return 'Bungie ist in Wartung. Später erneut versuchen.';
     if (/privacy|öffentlich|public/i.test(text)) return 'Das Bungie-Profil ist privat. In den Bungie-Datenschutzeinstellungen freigeben oder OAuth nutzen.';
@@ -8632,6 +8889,11 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       // (robust gegen fehlende Zeitstempel).
       const ts = (value) => { const t = Date.parse(String(value || '')); return Number.isFinite(t) ? t : 0; };
       (data.characters || []).sort((a, b) => ts(b.lastPlayed) - ts(a.lastPlayed));
+      // Frisch ausgeführte Züge (max. 10 s) erneut anwenden, bevor
+      // veraltete Snapshot-Listen die Anzeige zurücksetzen. Muss vor
+      // dem sessionPulledPm-Filter stehen, der Poststelle-Items
+      // sonst entfernen würde, bevor sie ihr Ziel erreichen.
+      applyPendingMoves();
       if (data.postmaster && sessionPulledPm.size) {
         // Session-gezoogene Poststelle-Items in automatischen Refreshes
         // ausblenden, solange Bungies Server-Cache sie noch meldet.
@@ -8976,14 +9238,39 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     if (found.loc === 'unknown') return { ok: false, text: `${item.name}: Item ist nicht mehr im Inventar.` };
     if (found.loc === 'equipped' && found.owner === characterId) return { ok: true };
     if (found.loc === 'equipped' && found.owner !== characterId) return { ok: false, text: `${item.name}: bei einem anderen Hüter angelegt.` };
+    const fullItem = () => findAnyItemById(item.instanceId) || item;
     if (found.loc === 'other-char') {
       const stash = await api.bungieTransfer({ itemHash: item.hash, itemId: item.instanceId, stackSize: 1, toVault: true, characterId: found.owner, membershipType });
-      if (!stash || !stash.ok) return { ok: false, text: `${item.name}: ${(stash && stash.error) || 'Einlagern fehl'}` };
+      if (!stash || !stash.ok) {
+        if (stash && isNotFoundError(stash.error)) {
+          removeItemEverywhere(item);
+          render();
+          syncToolsView();
+          return { ok: false, text: `${item.name}: Item wurde nicht gefunden – vermutlich schon verschoben.` };
+        }
+        return { ok: false, text: `${item.name}: ${(stash && stash.error) || 'Einlagern fehl'}` };
+      }
+      moveLocally(fullItem(), true, found.owner);
+      rememberPendingMove(item, { kind: 'vault' });
+      render();
+      syncToolsView();
       await sleepMs(350);
     }
     if (found.loc === 'vault' || found.loc === 'other-char') {
       const pull = await api.bungieTransfer({ itemHash: item.hash, itemId: item.instanceId, stackSize: 1, toVault: false, characterId, membershipType });
-      if (!pull || !pull.ok) return { ok: false, text: `${item.name}: ${(pull && pull.error) || 'Holen fehl'}` };
+      if (!pull || !pull.ok) {
+        if (pull && isNotFoundError(pull.error)) {
+          removeItemEverywhere(item);
+          render();
+          syncToolsView();
+          return { ok: false, text: `${item.name}: Item wurde nicht gefunden – vermutlich schon verschoben.` };
+        }
+        return { ok: false, text: `${item.name}: ${(pull && pull.error) || 'Holen fehl'}` };
+      }
+      moveLocally(fullItem(), false, characterId);
+      rememberPendingMove(item, { kind: 'backpack', characterId });
+      render();
+      syncToolsView();
       await sleepMs(350);
     }
     return { ok: true };
@@ -9029,10 +9316,34 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     const moved = await moveItemToTarget(characterId, replacement);
     if (!moved.ok) return moved;
     const equip = await api.bungieEquip({ itemId: replacement.instanceId, characterId, membershipType });
-    if (!equip || !equip.ok) return { ok: false, text: `${replacement.name}: ${(equip && equip.error) || 'Ausrüsten fehl'}` };
+    if (!equip || !equip.ok) {
+      if (equip && isNotFoundError(equip.error)) {
+        removeItemEverywhere(replacement);
+        render();
+        syncToolsView();
+        return { ok: false, text: `${replacement.name}: Item wurde nicht gefunden – vermutlich schon verschoben.` };
+      }
+      return { ok: false, text: `${replacement.name}: ${(equip && equip.error) || 'Ausrüsten fehl'}` };
+    }
+    equipLocally(findAnyItemById(replacement.instanceId) || replacement, characterId);
+    rememberPendingMove(replacement, { kind: 'equipped', characterId });
+    render();
+    syncToolsView();
     await sleepMs(450);
     const stash = await api.bungieTransfer({ itemHash: blocker.hash, itemId: blocker.instanceId, stackSize: 1, toVault: true, characterId, membershipType });
-    if (!stash || !stash.ok) return { ok: false, text: `${blocker.name}: ${(stash && stash.error) || 'Einlagern fehl'}` };
+    if (!stash || !stash.ok) {
+      if (stash && isNotFoundError(stash.error)) {
+        removeItemEverywhere(blocker);
+        render();
+        syncToolsView();
+        return { ok: false, text: `${blocker.name}: Item wurde nicht gefunden – vermutlich schon verschoben.` };
+      }
+      return { ok: false, text: `${blocker.name}: ${(stash && stash.error) || 'Einlagern fehl'}` };
+    }
+    moveLocally(findAnyItemById(blocker.instanceId) || blocker, true, characterId);
+    rememberPendingMove(blocker, { kind: 'vault' });
+    render();
+    syncToolsView();
     await sleepMs(350);
     return { ok: true };
   }
@@ -9464,25 +9775,50 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
           const stash = await api.bungieTransfer({ itemHash: item.hash, itemId: item.instanceId, stackSize: 1, toVault: true, characterId: found.owner, membershipType });
           if (!stash || !stash.ok) {
             failed += 1;
-            results.push({ ok: false, text: `${item.name}: ${(stash && stash.error) || 'Einlagern fehl'}` });
+            if (stash && isNotFoundError(stash.error)) {
+              removeItemEverywhere(item);
+              results.push({ ok: false, text: `${item.name}: Item wurde nicht gefunden – vermutlich schon verschoben.` });
+            } else {
+              results.push({ ok: false, text: `${item.name}: ${(stash && stash.error) || 'Einlagern fehl'}` });
+            }
             continue;
           }
+          moveLocally(findAnyItemById(item.instanceId) || item, true, found.owner);
+          rememberPendingMove(item, { kind: 'vault' });
+          render();
+          syncToolsView();
           await sleepMs(350);
         }
         if (found.loc === 'vault' || found.loc === 'other-char') {
           const pull = await api.bungieTransfer({ itemHash: item.hash, itemId: item.instanceId, stackSize: 1, toVault: false, characterId: snapshot.characterId, membershipType });
           if (!pull || !pull.ok) {
             failed += 1;
-            results.push({ ok: false, text: `${item.name}: ${(pull && pull.error) || 'Holen fehl'}` });
+            if (pull && isNotFoundError(pull.error)) {
+              removeItemEverywhere(item);
+              results.push({ ok: false, text: `${item.name}: Item wurde nicht gefunden – vermutlich schon verschoben.` });
+            } else {
+              results.push({ ok: false, text: `${item.name}: ${(pull && pull.error) || 'Holen fehl'}` });
+            }
             continue;
           }
+          moveLocally(findAnyItemById(item.instanceId) || item, false, snapshot.characterId);
+          rememberPendingMove(item, { kind: 'backpack', characterId: snapshot.characterId });
+          render();
+          syncToolsView();
           await sleepMs(350);
         }
         const equip = await api.bungieEquip({ itemId: item.instanceId, characterId: snapshot.characterId, membershipType });
-        if (equip && equip.ok) results.push({ ok: true, text: `${item.name}: wieder angelegt` });
-        else {
+        if (equip && equip.ok) {
+          results.push({ ok: true, text: `${item.name}: wieder angelegt` });
+          rememberPendingMove(item, { kind: 'equipped', characterId: snapshot.characterId });
+        } else {
           failed += 1;
-          results.push({ ok: false, text: `${item.name}: ${(equip && equip.error) || 'Ausrüsten fehl'}` });
+          if (equip && isNotFoundError(equip.error)) {
+            removeItemEverywhere(item);
+            results.push({ ok: false, text: `${item.name}: Item wurde nicht gefunden – vermutlich schon verschoben.` });
+          } else {
+            results.push({ ok: false, text: `${item.name}: ${(equip && equip.error) || 'Ausrüsten fehl'}` });
+          }
         }
         await sleepMs(300);
       } catch (error) {
@@ -9546,7 +9882,11 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
         if (result && result.ok) {
           okCount += 1;
           moveLocally(entry.item, true, entry.owner);
+          rememberPendingMove(entry.item, { kind: 'vault' });
           results.push({ ok: true, text: `${entry.item.name} → Tresor` });
+        } else if (result && isNotFoundError(result.error)) {
+          removeItemEverywhere(entry.item);
+          results.push({ ok: false, text: `${entry.item.name}: Item wurde nicht gefunden – vermutlich schon verschoben.` });
         } else {
           failed.push(entry);
           results.push({ ok: false, text: `${entry.item.name}: ${(result && result.error) || 'Transfer fehl'}` });
@@ -9784,16 +10124,49 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
         if (found.loc === 'equipped' && found.owner === characterId) { entries.push({ ok: true, text: `${item.name}: bereits angelegt` }); done += 1; continue; }
         if (found.loc === 'other-char') {
           const stash = await api.bungieTransfer({ itemHash: item.hash, itemId: item.instanceId, stackSize: 1, toVault: true, characterId: found.owner, membershipType });
-          if (!stash || !stash.ok) { entries.push({ ok: false, text: `${item.name}: ${(stash && stash.error) || 'Einlagern fehl'}` }); continue; }
+          if (!stash || !stash.ok) {
+            if (stash && isNotFoundError(stash.error)) {
+              removeItemEverywhere(item);
+              entries.push({ ok: false, text: `${item.name}: Item wurde nicht gefunden – vermutlich schon verschoben.` });
+            } else {
+              entries.push({ ok: false, text: `${item.name}: ${(stash && stash.error) || 'Einlagern fehl'}` });
+            }
+            continue;
+          }
+          moveLocally(findAnyItemById(item.instanceId) || item, true, found.owner);
+          rememberPendingMove(item, { kind: 'vault' });
+          render();
+          syncToolsView();
           await run.sleep(400);
         }
         if (found.loc === 'vault' || found.loc === 'other-char') {
           const pull = await api.bungieTransfer({ itemHash: item.hash, itemId: item.instanceId, stackSize: 1, toVault: false, characterId, membershipType });
-          if (!pull || !pull.ok) { entries.push({ ok: false, text: `${item.name}: ${(pull && pull.error) || 'Holen fehl'}` }); continue; }
+          if (!pull || !pull.ok) {
+            if (pull && isNotFoundError(pull.error)) {
+              removeItemEverywhere(item);
+              entries.push({ ok: false, text: `${item.name}: Item wurde nicht gefunden – vermutlich schon verschoben.` });
+            } else {
+              entries.push({ ok: false, text: `${item.name}: ${(pull && pull.error) || 'Holen fehl'}` });
+            }
+            continue;
+          }
+          moveLocally(findAnyItemById(item.instanceId) || item, false, characterId);
+          rememberPendingMove(item, { kind: 'backpack', characterId });
+          render();
+          syncToolsView();
           await run.sleep(400);
         }
         const equip = await api.bungieEquip({ itemId: item.instanceId, characterId, membershipType });
-        if (!equip || !equip.ok) { entries.push({ ok: false, text: `${item.name}: ${(equip && equip.error) || 'Ausrüsten fehl'}` }); continue; }
+        if (!equip || !equip.ok) {
+          if (equip && isNotFoundError(equip.error)) {
+            removeItemEverywhere(item);
+            entries.push({ ok: false, text: `${item.name}: Item wurde nicht gefunden – vermutlich schon verschoben.` });
+          } else {
+            entries.push({ ok: false, text: `${item.name}: ${(equip && equip.error) || 'Ausrüsten fehl'}` });
+          }
+          continue;
+        }
+        rememberPendingMove(item, { kind: 'equipped', characterId });
         entries.push({ ok: true, text: `${item.name} angelegt` });
         run.tick(`${item.name} angelegt`);
         locallyEquipped.push(item);
