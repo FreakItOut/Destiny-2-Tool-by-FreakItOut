@@ -69,6 +69,23 @@ if (!notes) {
   }
 }
 
+// Für die aktuelle Version muss es in beiden Changelogs einen eigenen
+// Abschnitt geben (Format: "## [1.18.5] – 2026-12-14", Trenner "-" oder "–").
+for (const changelog of ['CHANGELOG.md', 'CHANGELOG.en.md']) {
+  const text = read(changelog);
+  if (!version) {
+    problems.push(`${changelog}: package.json enthält keine Version.`);
+  } else if (!text) {
+    problems.push(`${changelog}: Abschnitt für Version ${version} fehlt (Datei fehlt).`);
+  } else {
+    const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const heading = new RegExp(`^## \\[${escaped}\\](?:[ \\t]*[-–][^\\r\\n]*)?[ \\t]*$`, 'm');
+    if (!heading.test(text)) {
+      problems.push(`${changelog}: Abschnitt für Version ${version} fehlt.`);
+    }
+  }
+}
+
 // Kopien oder Artefakte der Limited Edition im Projektordner erkennen.
 const skip = new Set(['node_modules', 'dist', '.git']);
 function scan(directory, depth) {

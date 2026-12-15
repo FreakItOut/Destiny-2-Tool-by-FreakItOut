@@ -1,4 +1,4 @@
-# Destiny 2 Tool by FreakItOut 1.18.5
+# Destiny 2 Tool by FreakItOut 1.19.0
 
 [Deutsch](#deutsch) · [English](#english)
 
@@ -6,20 +6,28 @@
 
 ## Deutsch
 
-Version 1.18.5 behebt das Verschieben aus der Poststelle und die anschließende Fehlermeldung „The item requested was not found. (Code 1623)“.
+Version 1.19.0 bringt Komfort rund ums Inventar, ein optionales Vollbild-Overlay, einen Update-Hinweis und deutsche Bungie-Fehlermeldungen.
 
-### Behoben in 1.18.5
+### Neu in 1.19.0
 
-- **Poststelle-Items verschieben** – Ziehen aus der Poststelle nutzt jetzt `PullFromPostmaster` statt `TransferItem`. Bungie lehnt `TransferItem` für Poststelle-Items mit 1623 ab. Tresor und andere Charaktere funktionieren weiterhin, inklusive Platzschaffen in der Beutetasche.
-- **Anzeige aktualisiert sich sofort** – Nach jedem erfolgreichen Teilschritt wird die Liste direkt aktualisiert. Ein verzögerter Bungie-Profilstand setzt einen frischen Zug 10 Sekunden lang nicht mehr zurück.
-- **1623 sauber behandelt** – Ist ein Item bei Bungie nicht mehr auffindbar, wird es aus der alten Liste entfernt, still neu synchronisiert und eine deutsche Meldung angezeigt. Kein Offline-Ausgang, keine englische Rohmeldung.
+- **Poststelle direkt im Popup verschieben** – Poststelle-Items lassen sich jetzt ohne Ziehen holen: „Auf Titan/Jäger/Warlock holen“ oder „In den Tresor“. Das Item wird zuerst in die Beutetasche geholt und danach ins Ziel bewegt.
+- **Rückgängig nach Verschieben und Ausrüsten** – Der Erfolgs-Toast bietet „Rückgängig“ an: Transfer zurück an den Ursprung bzw. vorheriges Item wieder anlegen.
+- **Overlay im Vollbild** – Neue Einstellung „Overlay im Vollbild (bedeckt die Taskleiste)“. Das Overlay nutzt dann den ganzen Monitor statt 88 % der Arbeitsfläche (gilt beim nächsten Öffnen).
+- **Admin-Hinweis mit Neustart** – Scheitert der Fokuswechsel und das Tool läuft nicht erhöht, erscheint ein Hinweis mit „Als Administrator neu starten“ (funktioniert auch bei der portablen Version).
+- **Update-Hinweis** – In den Einstellungen lässt sich manuell gegen die GitHub-Releases prüfen. Es erscheint nur ein Hinweis mit Link – kein Download, kein Auto-Update.
+
+### Behoben in 1.19.0
+
+- **Deutsche Bungie-Fehlermeldungen** – Häufige Fehlercodes (1623, 1642, ItemIsEquipped, Anmeldung, Rate-Limit, Wartung …) erscheinen auf Deutsch mit `(Code N)`; der englische Rohtext landet im Log.
+- **Fokus-Guard und Taskleiste** – Bei geöffnetem Overlay wird der Fokus nicht mehr zurückgeholt, solange Taskleiste, Startmenü oder Suche im Vordergrund sind.
+- **Übersetzungslücken** – Fehlende englische Texte werden zur Laufzeit erkannt; mehrere Lücken wurden geschlossen.
 
 ### Downloads
 
 | Datei | Inhalt |
 | --- | --- |
-| `Destiny.2.Tool.by.FreakItOut.1.18.5.exe` | Portable Version, keine Installation nötig |
-| `Destiny.2.Tool.by.FreakItOut.Setup.1.18.5.exe` | Installer |
+| `Destiny.2.Tool.by.FreakItOut.1.19.0.exe` | Portable Version, keine Installation nötig |
+| `Destiny.2.Tool.by.FreakItOut.Setup.1.19.0.exe` | Installer |
 | `com.freakitout.d2tool.streamDeckPlugin` | Optionales Stream-Deck-Plugin |
 | `streamdeck-profile.json` | Passende Stream-Deck-Belegung |
 | `sbom.cdx.json` | Software-Stückliste (CycloneDX) |
@@ -27,7 +35,7 @@ Version 1.18.5 behebt das Verschieben aus der Poststelle und die anschließende 
 
 GitHub ersetzt Leerzeichen in Dateinamen durch Punkte. Die Prüfsummen in
 `SHA256SUMS.txt` beziehen sich auf die Originalnamen
-(`Destiny 2 Tool by FreakItOut 1.18.5.exe`).
+(`Destiny 2 Tool by FreakItOut 1.19.0.exe`).
 
 ### Voraussetzungen
 
@@ -51,20 +59,28 @@ Das Repository und die Release-Pakete enthalten keine API-Keys, OAuth-Tokens, Cl
 
 ## English
 
-Version 1.18.5 fixes moving items out of the postmaster and the following error "The item requested was not found. (Code 1623)".
+Version 1.19.0 adds inventory convenience, an optional fullscreen overlay, an update notice and German Bungie error messages.
 
-### Fixed in 1.18.5
+### New in 1.19.0
 
-- **Moving postmaster items** – Dragging from the postmaster now uses `PullFromPostmaster` instead of `TransferItem`. Bungie rejects `TransferItem` for postmaster items with 1623. The vault and other characters keep working, including making room in the backpack.
-- **The list updates immediately** – After every successful partial step the list updates right away. A delayed Bungie profile no longer reverts a fresh move for 10 seconds.
-- **1623 handled cleanly** – If Bungie no longer finds an item, it is removed from the old list, silently resynced and a German message is shown. No offline outbox entry, no raw English message.
+- **Move postmaster items directly from the popup** – Postmaster items can now be collected without dragging: "Pull to Titan/Hunter/Warlock" or "To the vault". The item is pulled to the backpack first and then moved to the target.
+- **Undo after moving and equipping** – The success toast offers "Undo": the transfer goes back to its origin or the previous item is equipped again.
+- **Fullscreen overlay** – New setting "Overlay in fullscreen (covers the taskbar)". The overlay then uses the whole monitor instead of 88 % of the work area (applies next time it opens).
+- **Admin hint with restart** – If focus switching fails and the tool is not elevated, a hint with "Restart as administrator" appears (also works for the portable version).
+- **Update notice** – The settings offer a manual check against GitHub releases. It only shows a notice with a link – no download, no auto-update.
+
+### Fixed in 1.19.0
+
+- **German Bungie error messages** – Common error codes (1623, 1642, ItemIsEquipped, login, rate limit, maintenance …) are shown in German with `(Code N)`; the raw English text goes to the log.
+- **Focus guard and taskbar** – While the overlay is open, focus is no longer taken back while the taskbar, Start menu or search are in the foreground.
+- **Translation gaps** – Missing English texts are detected at runtime; several gaps were closed.
 
 ### Downloads
 
 | File | Content |
 | --- | --- |
-| `Destiny.2.Tool.by.FreakItOut.1.18.5.exe` | Portable version, no installation required |
-| `Destiny.2.Tool.by.FreakItOut.Setup.1.18.5.exe` | Installer |
+| `Destiny.2.Tool.by.FreakItOut.1.19.0.exe` | Portable version, no installation required |
+| `Destiny.2.Tool.by.FreakItOut.Setup.1.19.0.exe` | Installer |
 | `com.freakitout.d2tool.streamDeckPlugin` | Optional Stream Deck plugin |
 | `streamdeck-profile.json` | Matching Stream Deck profile |
 | `sbom.cdx.json` | Software bill of materials (CycloneDX) |
@@ -72,7 +88,7 @@ Version 1.18.5 fixes moving items out of the postmaster and the following error 
 
 GitHub replaces spaces in file names with dots. The checksums in
 `SHA256SUMS.txt` refer to the original names
-(`Destiny 2 Tool by FreakItOut 1.18.5.exe`).
+(`Destiny 2 Tool by FreakItOut 1.19.0.exe`).
 
 ### Requirements
 

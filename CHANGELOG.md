@@ -6,6 +6,50 @@ Alle wichtigen Änderungen an diesem Projekt. Das Format orientiert sich an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Versionierung an
 [Semantic Versioning](https://semver.org/lang/de/).
 
+## [1.19.0] – 2026-12-15
+
+### Neu
+
+- **Poststelle direkt im Popup verschieben** – Poststelle-Items lassen sich jetzt
+  auch ohne Ziehen holen: „Auf Titan/Jäger/Warlock holen“ oder „In den Tresor“.
+  Das Item wird zuerst in die Beutetasche geholt (PullFromPostmaster) und danach
+  ins Ziel bewegt.
+- **Rückgängig nach Verschieben und Ausrüsten** – Der Erfolgs-Toast bietet
+  „Rückgängig“ an: Transfer zurück an den Ursprung bzw. vorheriges Item wieder
+  anlegen.
+- **Overlay im Vollbild** – Neue Einstellung „Overlay im Vollbild (bedeckt die
+  Taskleiste)“; das Overlay nutzt dann den ganzen Monitor statt 88 % der
+  Arbeitsfläche (gilt beim nächsten Öffnen).
+- **Admin-Hinweis mit Neustart** – Scheitert der Fokuswechsel und das Tool läuft
+  nicht erhöht, erscheint ein Hinweis mit „Als Administrator neu starten“
+  (funktioniert auch bei der portablen Version).
+- **Update-Hinweis** – Manuelle Prüfung gegen die GitHub-Releases in den
+  Einstellungen (nur Hinweis und Link, kein Download, kein Auto-Update).
+
+### Behoben
+
+- **Deutsche Bungie-Fehlermeldungen** – Häufige Fehlercodes (1623, 1642,
+  ItemIsEquipped, Anmeldung, Rate-Limit, Wartung …) erscheinen auf Deutsch mit
+  `(Code N)`; der englische Rohtext landet im Log.
+- **Fokus-Guard und Taskleiste** – Bei geöffnetem Overlay wird der Fokus nicht
+  mehr zurückgeholt, solange Taskleiste, Startmenü oder Suche im Vordergrund
+  sind.
+- **Übersetzungslücken** – Fehlende englische Texte werden zur Laufzeit erkannt;
+  mehrere Lücken wurden geschlossen.
+
+### Technik
+
+- Neues Release-Werkzeug `npm run bump -- <version>` aktualisiert App-Version,
+  Plugin-Manifest, README-Downloadnamen und Release-Notes-Kopf; `release-check`
+  verlangt zusätzlich Changelog-Abschnitte für die aktuelle Version.
+- Neue Tests: `bungie-errors-test` (19 Prüfungen), `update-check-test` (15);
+  App-Features 133 Prüfungen.
+- E2E 598 Prüfungen (STD); zusätzliche Ketten Char→Char, Poststelle→anderer
+  Charakter, Equip-Fehlerfall, Undo und englischer Laufzeit-Check.
+- Visuelle Snapshots laufen mit eingefrorener Uhr und festen Fixturen (Dialog,
+  Seiten, TV-Modus) – stabilere Baselines.
+- Bundle-Budget an die neuen Module angepasst (Electron-JS 910.000 Bytes).
+
 ## [1.18.5] – 2026-12-14
 
 ### Behoben

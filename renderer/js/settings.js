@@ -814,6 +814,8 @@ export function initSettings({
   }
     qs('#overlayWidth').value = config.overlay.width;
     qs('#overlayHeight').value = config.overlay.height;
+    const overlayFullscreenInput = qs('#overlayFullscreen');
+    if (overlayFullscreenInput) overlayFullscreenInput.checked = config.overlay.fullscreen === true;
     qs('#overlayScale').value = Math.round((Number(config.overlay.scale) || 1) * 100);
     qs('#overlayAnchor').value = config.overlay.anchor;
     qs('#overlayMonitor').value = String(config.overlay.monitor);
@@ -1339,6 +1341,9 @@ export function initSettings({
     qs('#overlayScaleValue').textContent = `${event.target.value} %`;
     setConfig({ overlay: { scale: Number(event.target.value) / 100 } });
   });
+  qs('#overlayFullscreen')?.addEventListener('change', (event) => {
+    setConfig({ overlay: { fullscreen: event.target.checked === true } });
+  });
   const overlayCalibration = {
     '1080p': { width: 88, height: 88, scale: 1, margin: 24 },
     '1440p': { width: 90, height: 90, scale: 1.1, margin: 28 },
@@ -1535,6 +1540,11 @@ export function initSettings({
           ? 'Das Tool läuft als Administrator. Destiny 2 sollte ebenfalls als Administrator laufen, damit der Fokuswechsel zuverlässig klappt.'
           : 'Das Tool läuft normal. Läuft Destiny 2 als Administrator, kann Windows den Fokuswechsel blockieren – dann das Tool ebenfalls als Administrator starten.';
     }
+    const adminBtn = qs('#focusRestartAdminBtn');
+    if (adminBtn) {
+      adminBtn.hidden = state.elevated === true;
+      adminBtn.disabled = !(state.elevatedKnown && state.elevated === false);
+    }
   }
 
   const steamInputToggle = qs('#gamepadSteamInput');
@@ -1570,6 +1580,41 @@ export function initSettings({
   qs('#focusClickThroughBtn')?.addEventListener('click', async () => {
     try { await api.toggleClickThrough?.(); } catch (error) { /* egal */ }
     refreshFocusPanel();
+  });
+  qs('#focusRestartAdminBtn')?.addEventListener('click', async () => {
+    const result = await api.restartElevated().catch(() => null);
+    if (!result || !result.ok) toast((result && result.error) || 'Neustart als Administrator abgebrochen.', 'error', 3400);
+  });
+  // Manuelle Update-Prüfung (kein Auto-Update/-Download).
+  let lastReleaseUrl = '';
+  qs('#checkUpdateBtn')?.addEventListener('click', async () => {
+    const statusEl = qs('#updateStatusText');
+    const btn = qs('#checkUpdateBtn');
+    const openBtn = qs('#openReleaseBtn');
+    if (btn) btn.disabled = true;
+    if (statusEl) statusEl.textContent = 'Prüfung läuft …';
+    const result = await api.checkUpdate().catch(() => null);
+    if (btn) btn.disabled = false;
+    if (!result || !result.ok) {
+      lastReleaseUrl = '';
+      if (openBtn) openBtn.hidden = true;
+      if (statusEl) statusEl.textContent = (result && result.error) || 'Update-Prüfung fehlgeschlagen.';
+      return;
+    }
+    lastReleaseUrl = String(result.url || '');
+    if (openBtn) openBtn.hidden = !result.updateAvailable || !/^https:\/\//i.test(lastReleaseUrl);
+    if (statusEl) {
+      statusEl.textContent = result.updateAvailable
+        ? `Version ${result.latest} verfügbar`
+        : `Alles aktuell (${result.current || ''})`;
+    }
+  });
+  qs('#openReleaseBtn')?.addEventListener('click', () => {
+    if (!/^https:\/\//i.test(lastReleaseUrl)) {
+      toast('Kein gültiger Release-Link.', 'error', 2600);
+      return;
+    }
+    api.openExternal(lastReleaseUrl).catch(() => {});
   });
   qs('#controllerScanBtn')?.addEventListener('click', () => refreshControllerScan());
   qs('#controllerAutoBtn')?.addEventListener('click', () => setOverlayController(-1));

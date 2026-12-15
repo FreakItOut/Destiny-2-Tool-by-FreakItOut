@@ -24,6 +24,9 @@ const DEFAULTS = {
   overlay: {
     width: 88,
     height: 88,
+    // Vollbild-Overlay: voller Monitor (bounds statt workArea,
+    // bedeckt die Taskleiste). Gilt beim nächsten Öffnen.
+    fullscreen: false,
     opacity: 0.96,
     monitor: 0,
     anchor: 'center',
@@ -657,6 +660,7 @@ function normalize(raw) {
   if (!ANCHORS.has(merged.overlay.anchor)) merged.overlay.anchor = DEFAULTS.overlay.anchor;
   merged.overlay.scale = Math.round(clamp(merged.overlay.scale, 0.8, 1.4, DEFAULTS.overlay.scale) * 100) / 100;
   merged.overlay.compact = merged.overlay.compact === true;
+  merged.overlay.fullscreen = merged.overlay.fullscreen === true;
   merged.overlay.margin = Math.round(clamp(merged.overlay.margin, 0, 200, DEFAULTS.overlay.margin));
   if (!isPlainObject(merged.overlay.layouts)) merged.overlay.layouts = {};
   for (const [key, layout] of Object.entries(merged.overlay.layouts)) {

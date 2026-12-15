@@ -55,7 +55,76 @@ function finish(code, info) {
   app.exit(code);
 }
 
-setTimeout(() => finish(1, { ok: false, error: 'Watchdog: kein Ergebnis nach 70s' }), 70000);
+setTimeout(() => finish(1, { ok: false, error: 'Watchdog: kein Ergebnis nach 130s' }), 130000);
+
+// --- Deterministische visuelle Aufnahmen ------------------------------
+// Nur für die Screenshot-Pfade (INV_SCREENSHOT, INV_PAGE_SHOTS,
+// INV_DIALOG_SHOTS) aktiv. Normale E2E-Läufe (INVTEST) bleiben bei der
+// echten Uhr, damit zeitabhängige Prüfungen unverändert laufen.
+const VISUAL_CAPTURE = Boolean(process.env.INV_SCREENSHOT || process.env.INV_PAGE_SHOTS || process.env.INV_DIALOG_SHOTS);
+const FROZEN_NOW_ISO = '2026-12-01T12:00:00Z';
+// Friert Date (new Date()/Date.now()) auf einen festen Zeitpunkt ein und
+// setzt performance.now() auf 0, damit auch Laufzeitangaben (z. B. die
+// Picker-Berechnungsdauer) reproduzierbar sind. setTimeout/setInterval
+// bleiben echt, damit die Oberfläche weiter rendert.
+const FREEZE_CLOCK_SOURCE = `(() => {
+  if (window.__d2FrozenClock) return window.__d2FrozenClock;
+  const FIXED = Date.parse('${FROZEN_NOW_ISO}');
+  const RealDate = Date;
+  function FrozenDate(...args) {
+    if (!new.target) return new RealDate(FIXED).toString();
+    if (args.length === 0) return new RealDate(FIXED);
+    return new RealDate(...args);
+  }
+  FrozenDate.prototype = RealDate.prototype;
+  FrozenDate.now = () => FIXED;
+  FrozenDate.parse = RealDate.parse;
+  FrozenDate.UTC = RealDate.UTC;
+  Object.setPrototypeOf(FrozenDate, RealDate);
+  window.Date = FrozenDate;
+  try { performance.now = () => 0; } catch (error) { /* egal */ }
+  window.__d2FrozenClock = FIXED;
+  return FIXED;
+})()`;
+
+async function freezeClock(win) {
+  await win.webContents.executeJavaScript(FREEZE_CLOCK_SOURCE).catch(() => {});
+  // Mindestens ein 1-s-Intervall (Uhr/Countdown) mit fester Zeit ticken lassen.
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  log('frozen-clock ' + FROZEN_NOW_ISO);
+}
+
+// Zeichnet die aktive Werkzeugseite mit eingefrorener Uhr neu (setzt
+// "Stand hh:mm", Reset-/Daily-Timer und Relativzeiten zurück) und
+// berechnet im Builds-Ansicht den Rüstungs-Picker neu, damit auch
+// dessen Zeitstempel/Dauer stabil sind.
+async function refreshToolsWithFrozenClock(win, { picker = false } = {}) {
+  const info = await win.webContents.executeJavaScript(`(async () => {
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const current = window.__toolsRenderView || 'overview';
+    let button = document.querySelector('[data-tool-view="' + current + '"]');
+    if (!button) {
+      document.querySelector('.dinv-tab[data-tab="tools"]')?.click();
+      for (let i = 0; i < 60 && !document.querySelector('[data-tool-view]'); i += 1) await wait(50);
+      button = document.querySelector('[data-tool-view="' + current + '"]') || document.querySelector('[data-tool-view="overview"]');
+    }
+    if (button) button.click();
+    await wait(200);
+    const view = window.__toolsRenderView || current;
+    let pickerResult = false;
+    if (${picker ? 'true' : 'false'} && view === 'builds') {
+      const find = document.querySelector('[data-picker-find]');
+      if (find) {
+        find.click();
+        for (let i = 0; i < 60 && document.querySelector('.armor-picker') && !document.querySelector('.picker-best'); i += 1) await wait(50);
+        await wait(120);
+        pickerResult = Boolean(document.querySelector('.picker-best'));
+      }
+    }
+    return { view, pickerResult };
+  })()`).catch(() => null);
+  log('refreshed-tools ' + JSON.stringify(info));
+}
 
 app.whenReady().then(() => {
   server.listen(0, '127.0.0.1', async () => {
@@ -86,18 +155,37 @@ app.whenReady().then(() => {
   });
   win.webContents.on('did-fail-load', (event, code, description, url) => log(`did-fail-load ${code} ${description} ${url}`));
   win.webContents.on('render-process-gone', (event, details) => log('render-process-gone ' + JSON.stringify(details)));
+  if (VISUAL_CAPTURE) {
+    // Reproduzierbare Ausgangslage: kein alter LocalStorage-Zustand und
+    // keine externen Netzwerkbilder (Bungie-Icons), die je nach Netz
+    // geladen oder als Fehlerbild dargestellt werden.
+    try { await win.webContents.session.clearStorageData({ storages: ['localstorage'] }); } catch (error) { log('clear-storage-fehler ' + (error && error.message)); }
+    try {
+      win.webContents.session.webRequest.onBeforeRequest((details, callback) => {
+        const url = String(details.url || '');
+        const local = url.startsWith(`http://127.0.0.1:${port}/`) || url.startsWith('data:') || url.startsWith('blob:') || url.startsWith('file:') || url.startsWith('devtools:');
+        callback({ cancel: !local });
+      });
+    } catch (error) { log('block-netz-fehler ' + (error && error.message)); }
+  }
   try {
     await win.loadURL(`http://127.0.0.1:${port}/__test/index.html`);
     log('loaded');
   } catch (error) {
     log('loadURL-Fehler ' + (error && error.message));
   }
-  const deadline = Date.now() + 60000;
+  const deadline = Date.now() + 110000;
   let result = null;
   while (Date.now() < deadline) {
     result = await win.webContents.executeJavaScript('window.__INVTEST__ || null').catch(() => null);
     if (result) break;
     await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  if (VISUAL_CAPTURE && result && result.ok) {
+    // Erst NACH dem E2E-Lauf einfrieren, damit INVTEST-Zeitprüfungen
+    // weiterhin mit der echten Uhr laufen.
+    await freezeClock(win);
+    await refreshToolsWithFrozenClock(win, { picker: true });
   }
   if (process.env.INV_SCREENSHOT) {
     try {
@@ -137,6 +225,11 @@ app.whenReady().then(() => {
       for (const view of ['overview', 'builds', 'week', 'collection', 'vendor']) {
         await win.webContents.executeJavaScript("(async () => { document.querySelector('.dinv-tab[data-tab=\"tools\"]')?.click(); for (let i = 0; i < 60 && !document.querySelector('[data-tool-view]'); i += 1) await new Promise((r) => setTimeout(r, 50)); document.querySelector('[data-tool-view=\"" + view + "\"]')?.click(); return true; })()").catch(() => {});
         await new Promise((resolve) => setTimeout(resolve, 800));
+        if (view === 'vendor') {
+          // Händler-Abrufzeit und Rotationshistorie mit der festen Uhr neu erzeugen.
+          await win.webContents.executeJavaScript("document.querySelector('[data-vendor-refresh]')?.click(); true").catch(() => {});
+          await new Promise((resolve) => setTimeout(resolve, 600));
+        }
         const image = await win.webContents.capturePage();
         fs.writeFileSync(path.join(dir, view + '.png'), image.toPNG());
         log('page ' + view);

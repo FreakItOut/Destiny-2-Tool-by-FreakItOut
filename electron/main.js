@@ -18,6 +18,8 @@
 
 const path = require('node:path');
 const { parseDeepLink } = require('./deeplink');
+const { formatActionError, bungieUserMessage } = require('./bungie-errors');
+const { checkForUpdate } = require('./update-check');
 const { LOCAL_API_COMMANDS, API_CHANGELOG } = require('./api-commands');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -9209,13 +9211,16 @@ function bungieActionBody(fields) {
 function bungieActionError(body) {
   if (!body) return 'Unbekannter Fehler.';
   if (Number(body.ErrorCode) === 1) return '';
-  const status = String(body.ErrorStatus || '');
-  const message = String(body.Message || '');
-  const parts = [];
-  if (status && status !== 'Success') parts.push(status);
-  if (Number(body.ErrorCode) !== 0) parts.push(`Code ${body.ErrorCode}`);
-  if (message) parts.push(message);
-  return parts.join(' — ') || `Fehler ${body.ErrorCode}`;
+  const mapped = formatActionError(body);
+  if (mapped) {
+    // Roher Bungie-Text nur ins Log – die UI bekommt Deutsch.
+    logWarn('Bungie-Aktion abgelehnt', {
+      code: body.ErrorCode,
+      status: String(body.ErrorStatus || ''),
+      message: String(body.Message || '').slice(0, 300)
+    });
+  }
+  return mapped || 'Unbekannter Fehler.';
 }
 
 // Item übertragen (Tresor ↔ Charakter). Angelegte Items müssen
@@ -10469,10 +10474,14 @@ async function bungieAuthedFetchJsonImpl(url, options = {}) {
           const body = attemptResult.body || {};
           const code = body.ErrorCode;
           const message = body.Message;
-          if (code !== undefined && message && Number(code) !== 1) {
-            throw new Error(`${message} (Code ${code})`);
+          if (message && Number(code) !== 1) {
+            logWarn('Bungie-Aktion abgelehnt (HTTP 500)', {
+              code,
+              status: String(body.ErrorStatus || ''),
+              message: String(message).slice(0, 300)
+            });
+            throw new Error(bungieUserMessage({ code, status: body.ErrorStatus, message }));
           }
-          if (message) throw new Error(message);
           lastError = new Error(`Bungie überlastet (HTTP ${status}) — Antwort kommt nur verzögert.`);
           continue;
         }
@@ -11106,7 +11115,14 @@ function overlayDisplay() {
 
 function overlayBounds() {
   const cfg = config.get().overlay;
-  const area = overlayDisplay().workArea;
+  const display = overlayDisplay();
+  if (cfg.fullscreen === true) {
+    // Vollbild: ganzer Monitor (bounds statt workArea), kein Rand –
+    // die gespeicherte Prozent-Layoutgröße wird nicht verwendet.
+    const bounds = display.bounds || display.workArea;
+    return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+  }
+  const area = display.workArea;
   const width = Math.max(320, Math.round((area.width * cfg.width) / 100));
   const height = Math.max(240, Math.round((area.height * cfg.height) / 100));
   const margin = Math.max(0, Math.round(Number(cfg.margin) || 24));
@@ -11128,6 +11144,8 @@ function overlayBounds() {
 // nächsten Öffnen auf demselben Monitor wiederherstellen.
 function rememberOverlayLayoutForDisplay(display, overlayCfg) {
   if (!display || !overlayCfg) return;
+  // Im Vollbild keine Prozent-Layoutgröße merken/überschreiben.
+  if (overlayCfg.fullscreen === true || config.get().overlay.fullscreen === true) return;
   try {
     config.set({
       overlay: {
@@ -11147,6 +11165,8 @@ function rememberOverlayLayoutForDisplay(display, overlayCfg) {
 
 function applyStoredOverlayLayout() {
   const cfg = config.get().overlay;
+  // Im Vollbild die gespeicherte Prozent-Layoutgröße nicht anwenden.
+  if (cfg.fullscreen === true) return;
   const display = overlayDisplay();
   const saved = cfg.layouts && cfg.layouts[String(display.id)];
   if (!saved) return;
@@ -11336,6 +11356,10 @@ function focusGameWindow(reason, options = {}) {
           return;
         }
         logWarn('Fokus: Spiel konnte nicht aktiviert werden', { reason, error: error.message, stderr: String(stderr || '').trim().slice(0, 200) });
+        // Force ist gescheitert (Exitcode 1/Fehler): Läuft das Spiel
+        // als Administrator, blockiert Windows den Fokuswechsel –
+        // einmalig einen Hinweis mit Admin-Neustart anbieten.
+        maybeSendElevationHint('focus-force-failed');
         return;
       }
       logInfo('Fokus: Spiel aktiviert', { reason });
@@ -11361,6 +11385,28 @@ function scheduleGameRefocus() {
 let focusLostSince = 0;
 let focusGuardUntil = 0;
 const elevationState = { known: false, elevated: false, pending: false, checkedAt: 0 };
+// Admin-Hinweis nur einmal pro Sitzung an den Renderer senden.
+let elevationHintSent = false;
+
+function maybeSendElevationHint(reason) {
+  if (elevationHintSent) return;
+  detectElevation();
+  if (elevationState.known && elevationState.elevated) return;
+  elevationHintSent = true;
+  logInfo('Fokus: Administrator-Hinweis gesendet', { reason });
+  send('app:elevation-hint', { reason: String(reason || 'focus') });
+}
+
+// Ziel für „Als Administrator neu starten“: portable EXE bevorzugt
+// (PORTABLE_EXECUTABLE_FILE – Neustart + Datenordner funktionieren
+// nur über den portable Launcher), sonst die installierte App; in
+// Dev die Electron-EXE mit dem App-Pfad als Argument.
+function elevationLaunchTarget() {
+  const portable = process.env.PORTABLE_EXECUTABLE_FILE;
+  if (portable) return { filePath: portable, args: [] };
+  if (!app.isPackaged) return { filePath: process.execPath, args: [app.getAppPath()] };
+  return { filePath: process.execPath, args: [] };
+}
 
 // Einmalige, nicht blockierende Prüfung, ob das Tool erhöht läuft.
 // Läuft Destiny 2 als Administrator und das Tool nicht, kann Windows
@@ -11467,6 +11513,58 @@ function ensureOverlayFocus(reason) {
 // an sich.
 let focusWatchdog = null;
 
+// Windows-Shell (Taskleiste/Startmenü/Suche) im Vordergrund: Der
+// Nutzer bedient bewusst die Shell – den Fokus dann NICHT
+// zurückholen. Prüfung asynchron per PowerShell (FOCUS_TYPES/
+// GetClassName) und gedrosselt (max. alle 2 s, laufende Prüfung
+// wiederverwenden) statt bei jedem 500-ms-Takt.
+const SHELL_FOCUS_NAMES = new Set(['explorer', 'startmenuexperiencehost', 'shellexperiencehost', 'searchhost']);
+const SHELL_FOCUS_CLASSES = new Set(['Shell_TrayWnd', 'Shell_SecondaryTrayWnd', 'Progman', 'WorkerW']);
+let shellFocusPromise = null;
+let shellFocusCheckedAt = 0;
+let shellFocusIsShell = false;
+let shellFocusCheckPending = false;
+
+function checkForegroundIsShell() {
+  if (shellFocusPromise) return shellFocusPromise;
+  if (Date.now() - shellFocusCheckedAt < 2000) return Promise.resolve(shellFocusIsShell);
+  shellFocusCheckedAt = Date.now();
+  const script = focusPrelude().concat([
+    '$fg = [D2Focus]::GetForegroundWindow()',
+    '$fgPid = 0',
+    '[void][D2Focus]::GetWindowThreadProcessId($fg, [ref]$fgPid)',
+    "$fgName = ''",
+    'if ($fgPid -ne 0) {',
+    '  $fgProc = Get-Process -Id $fgPid -ErrorAction SilentlyContinue',
+    '  if ($fgProc) { $fgName = $fgProc.ProcessName }',
+    '}',
+    '$fgClassBuffer = New-Object System.Text.StringBuilder 256',
+    '[void][D2Focus]::GetClassName($fg, $fgClassBuffer, 256)',
+    '$fgClass = $fgClassBuffer.ToString()',
+    '[Console]::Out.WriteLine("$fgName|$fgClass")'
+  ]).join('\n');
+  shellFocusPromise = new Promise((resolve) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-Command', script],
+      { windowsHide: true, timeout: 8000 },
+      (error, stdout) => {
+        shellFocusPromise = null;
+        if (error) {
+          shellFocusIsShell = false;
+        } else {
+          const parts = String(stdout || '').trim().split('|');
+          const name = String(parts[0] || '').trim().toLowerCase();
+          const cls = String(parts[1] || '').trim();
+          shellFocusIsShell = SHELL_FOCUS_NAMES.has(name) || SHELL_FOCUS_CLASSES.has(cls);
+        }
+        resolve(shellFocusIsShell);
+      }
+    );
+  });
+  return shellFocusPromise;
+}
+
 function startFocusWatchdog() {
   if (focusWatchdog) return;
   focusWatchdog = setInterval(() => {
@@ -11485,6 +11583,7 @@ function startFocusWatchdog() {
     }
     if (win.isFocused()) {
       focusLostSince = 0;
+      shellFocusIsShell = false;
       return;
     }
     if (!focusLostSince) {
@@ -11493,9 +11592,22 @@ function startFocusWatchdog() {
     }
     const grace = Math.max(0, Math.min(10000, Number(config.get().gamepad.focusGuardGraceMs) || 0));
     if (Date.now() - focusLostSince < grace) return;
-    focusLostSince = 0;
-    logInfo('Fokus: Overlay hat Fokus verloren, hole ihn zurück', { guard, grace });
-    ensureOverlayFocus('watchdog');
+    // Shell-Ausnahme: Taskleiste/Startmenü im Vordergrund – Nutzer
+    // bedient sie bewusst, Fokus nicht zurückholen.
+    if (shellFocusCheckPending) return;
+    shellFocusCheckPending = true;
+    checkForegroundIsShell().then((isShell) => {
+      shellFocusCheckPending = false;
+      focusLostSince = 0;
+      if (!overlayFocusAllowed() || win.isFocused()) return;
+      if (isShell) {
+        logInfo('Fokus: Windows-Shell im Vordergrund – kein Zurückholen');
+        return;
+      }
+      logInfo('Fokus: Overlay hat Fokus verloren, hole ihn zurück', { guard, grace });
+      ensureOverlayFocus('watchdog');
+    });
+    return;
   }, 500);
   if (focusWatchdog.unref) focusWatchdog.unref();
 }
@@ -13304,6 +13416,36 @@ function registerIpc() {
     clickThroughHotkey: config.get().clickThroughHotkey
   }));
   ipcMain.handle('app:uiLanguage', () => ((config.get().appearance && config.get().appearance.uiLanguage) === 'en' ? 'en' : 'de'));
+
+  // Neustart als Administrator (UAC über PowerShell RunAs). Bei
+  // Abbruch/Fehler bleibt die App offen und meldet auf Deutsch.
+  ipcMain.handle('app:restartElevated', async () => {
+    const target = elevationLaunchTarget();
+    const quote = (value) => "'" + String(value).replaceAll("'", "''") + "'";
+    const argPart = target.args.length
+      ? ` -ArgumentList @(${target.args.map(quote).join(', ')})`
+      : '';
+    const script = `Start-Process -FilePath ${quote(target.filePath)}${argPart} -Verb RunAs`;
+    try {
+      await new Promise((resolve, reject) => {
+        execFile(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-Command', script],
+          { windowsHide: true, timeout: 90000 },
+          (error) => (error ? reject(error) : resolve())
+        );
+      });
+    } catch (error) {
+      logWarn('Neustart als Administrator fehlgeschlagen', { error: error.message, target: target.filePath });
+      return { ok: false, error: 'Neustart als Administrator abgebrochen.' };
+    }
+    logInfo('Neustart als Administrator gestartet', { target: target.filePath });
+    setTimeout(() => app.quit(), 800);
+    return { ok: true };
+  });
+
+  // Manuelle Update-Prüfung (kein Auto-Update/-Download).
+  ipcMain.handle('app:checkUpdate', async () => checkForUpdate(app.getVersion()));
 
   ipcMain.handle('config:get', () => config.get());
   ipcMain.handle('config:set', (event, patch) => {

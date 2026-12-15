@@ -17,6 +17,7 @@
   function ensureDictionary() {
     if (window.__I18N_EN__) {
       dictionary = window.__I18N_EN__;
+      dictionaryReady = Boolean(dictionary && Object.keys(dictionary).length);
       return Promise.resolve(dictionary);
     }
     if (dictionaryPromise) return dictionaryPromise;
@@ -26,6 +27,7 @@
       script.async = true;
       script.onload = () => {
         dictionary = window.__I18N_EN__ || {};
+        dictionaryReady = Boolean(dictionary && Object.keys(dictionary).length);
         resolve(dictionary);
       };
       script.onerror = () => {
@@ -81,7 +83,16 @@
     [/^Artefakt (.+) ist nicht ausgerüstet – (\d+) Perk\(s\) übersprungen\.$/, 'Artifact $1 is not equipped – $2 perk(s) skipped.'],
     [/^(\d+) Artefakt-Perk\(s\) angewendet, (\d+) übersprungen \(nicht freigeschaltet\/Tier\)$/, '$1 artifact perk(s) applied, $2 skipped (not unlocked/tier)'],
     [/^Reihe (\d+)$/, 'Row $1'],
-    [/^(\d+) Artefakt-Perk\(s\) übernommen\.$/, '$1 artifact perk(s) taken over.']
+    [/^(\d+) Artefakt-Perk\(s\) übernommen\.$/, '$1 artifact perk(s) taken over.'],
+    // Dashboard-Zähler (gerenderte Texte aus dashboard.js)
+    [/^(\d+) Hüter$/, '$1 Guardian'],
+    [/^(\d+) Hüter · zuletzt gespielt zuerst$/, '$1 Guardian · most recently played first'],
+    [/^(\d+)\/(\d+) Hüter abgedeckt$/, '$1/$2 Guardians covered'],
+    [/^(\d+) Hüter · Basis-Roll$/, '$1 Guardian · base roll'],
+    [/^(\d+) Aktivitäten$/, '$1 activities'],
+    [/^angemeldet als (.+)$/, 'signed in as $1'],
+    [/^Alles aktuell \((.+)\)$/, 'Everything up to date ($1)'],
+    [/^Version (.+) verfügbar$/, 'Version $1 available']
   ];
   const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'CODE', 'PRE']);
   const SKIP_SELECTOR = [
@@ -304,6 +315,19 @@
   ];
 
   let language = 'de';
+  // Laufzeit-Erkennung fehlender Übersetzungen (nur intern, keine UI):
+  // Im Englischen nicht übersetzbare Schlüssel sammeln und als
+  // window.__i18nMissing veröffentlichen (für Tests/Diagnose).
+  let dictionaryReady = Boolean(window.__I18N_EN__ && Object.keys(window.__I18N_EN__).length);
+  const missingTranslations = new Set();
+  window.__i18nMissing = [];
+  function noteMissing(text) {
+    if (language !== 'en' || !dictionaryReady) return;
+    if (!text || missingTranslations.has(text)) return;
+    if (missingTranslations.size >= 200) return;
+    missingTranslations.add(text);
+    window.__i18nMissing = [...missingTranslations].slice(0, 200);
+  }
   let observer = null;
   let scheduled = false;
   let textOriginals = new WeakMap();
@@ -357,7 +381,11 @@
         changed = true;
         return translated;
       });
-      if (changed) return output.join(separator);
+      if (changed) {
+        // Teilweise übersetzt: unübersetzte Teile sind echte Lücken.
+        parts.forEach((part, index) => { if (output[index] === part) noteMissing(part); });
+        return output.join(separator);
+      }
     }
     const colon = text.indexOf(': ');
     if (colon > 0 && colon < text.length - 2) {
@@ -366,9 +394,12 @@
       const translatedLeft = translateSingle(left);
       const translatedRight = translate(right);
       if (translatedLeft != null || translatedRight != null) {
+        if (translatedLeft == null) noteMissing(left);
+        if (translatedRight == null) noteMissing(right);
         return `${translatedLeft == null ? left : translatedLeft}: ${translatedRight == null ? right : translatedRight}`;
       }
     }
+    noteMissing(text);
     return null;
   }
 

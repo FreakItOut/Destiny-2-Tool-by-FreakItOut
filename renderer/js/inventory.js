@@ -1804,7 +1804,7 @@ export function createInventory(ctx) {
   const PENDING_MOVE_MS = 10000;
   const pendingMoves = new Map();
   function isNotFoundError(message) {
-    return /not found|1623/i.test(String(message || ''));
+    return /not found|1623|nicht gefunden|nicht mehr gefunden/i.test(String(message || ''));
   }
   // Rückgängig-Stapel (max. 3 Loadout-Anwendungen inkl. Mods).
   const undoStack = [];
@@ -2456,7 +2456,10 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     window.__d2invTest = {
       chunkPlan,
       handleDrop,
+      doTransfer,
+      doEquip,
       refresh,
+      renderNow: () => { render(); syncToolsView(); },
       getData: () => data,
       isNotFoundError,
       pendingMoves,
@@ -2929,7 +2932,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
   }
 
   function outboxRetryable(message) {
-    return /offline|nicht erreichbar|netzwerk|network|timeout|timed out|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|429|rate.?limit|zu viele anfragen|wartung|maintenance|502|503|504|abgelaufen|nicht angemeldet|anmeldung/i
+    return /offline|nicht erreichbar|netzwerk|network|timeout|timed out|ECONN|ENOTFOUND|EAI_AGAIN|fetch failed|429|rate.?limit|zu viele anfragen|begrenzt gerade die anfragen|wartung|maintenance|502|503|504|abgelaufen|nicht angemeldet|anmeldung/i
       .test(String(message || ''));
   }
 
@@ -3392,8 +3395,9 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     }
   }
 
-  async function doTransfer(item, toVault, characterId) {
-    if (!data || !characterId) return;
+  async function doTransfer(item, toVault, characterId, options = {}) {
+    if (!data || !characterId) return false;
+    const undoable = options.undoable !== false;
     const payload = {
       itemHash: item.hash, itemId: item.instanceId,
       stackSize: item.instanceId ? 1 : Math.max(1, item.quantity),
@@ -3408,11 +3412,10 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       const msg = `Offline – in den Ausgang gelegt (${count} warten).`;
       toast(msg, 'warning', 3000);
       showResult('Transfer', [{ ok: false, text: msg }]);
-      return;
+      return false;
     }
     const result = await api.bungieTransfer(payload);
     if (result && result.ok) {
-      toast(toVault ? 'Item in den Tresor gelegt.' : 'Item zum Charakter geholt.', 'success', 1600);
       hideResult();
       moveLocally(item, toVault, characterId);
       rememberPendingMove(item, toVault ? { kind: 'vault' } : { kind: 'backpack', characterId });
@@ -3420,9 +3423,21 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       closePopup();
       render();
       syncToolsView();
+      // Rückgängig: Tresor-Transfer zurück zum Charakter, Charakter-
+      // Transfer zurück in den Tresor. Der Undo selbst bietet kein
+      // weiteres Undo an (undoable: false) – keine Schleife.
+      const undoActions = (undoable && item.instanceId) ? [{
+        label: 'Rückgängig',
+        run: async () => {
+          const ok = await doTransfer(item, !toVault, characterId, { undoable: false });
+          if (!ok) toast('Rückgängig fehlgeschlagen.', 'error', 3200);
+        }
+      }] : [];
+      toast(toVault ? 'Item in den Tresor gelegt.' : 'Item zum Charakter geholt.', 'success', 8000, false, undoActions);
+      return true;
     } else {
       const msg = (result && result.error) || 'Übertragung fehlgeschlagen.';
-      if (isNotFoundError(msg)) { handleNotFound(item, 'Transfer'); return; }
+      if (isNotFoundError(msg)) { handleNotFound(item, 'Transfer'); return false; }
       if (outboxRetryable(msg)) {
         const count = enqueueOutbox({
           kind: 'transfer', payload, toVault, characterId,
@@ -3432,15 +3447,17 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
         const queued = `${msg} – in den Ausgang gelegt (${count} warten).`;
         toast(queued, 'warning', 3400);
         showResult('Transfer', [{ ok: false, text: queued }]);
-        return;
+        return false;
       }
       toast(msg, 'error', 3200);
       showResult('Transfer', [{ ok: false, text: msg }]);
+      return false;
     }
   }
 
-  async function doEquip(item, characterId) {
-    if (!data || !characterId) return;
+  async function doEquip(item, characterId, options = {}) {
+    if (!data || !characterId) return false;
+    const undoable = options.undoable !== false;
     const payload = { itemId: item.instanceId, characterId, membershipType: data.membershipType };
     if (!navigator.onLine) {
       const count = enqueueOutbox({
@@ -3451,11 +3468,14 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       const msg = `Offline – in den Ausgang gelegt (${count} warten).`;
       toast(msg, 'warning', 3000);
       showResult('Ausrüsten', [{ ok: false, text: msg }]);
-      return;
+      return false;
     }
     const result = await api.bungieEquip(payload);
     if (result && result.ok) {
-      toast('Item angelegt.', 'success', 1600);
+      // Vorher im Slot ausgerüstet gewesenes Item merken (für Undo),
+      // bevor equipLocally es in die Beutetasche schiebt.
+      const previous = ((data.equipped || {})[characterId] || [])
+        .find((entry) => Number(entry.bucket) === Number(item.bucket) && entry.instanceId !== item.instanceId) || null;
       hideResult();
       equipLocally(item, characterId);
       rememberPendingMove(item, { kind: 'equipped', characterId });
@@ -3463,9 +3483,18 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       closePopup();
       render();
       syncToolsView();
+      const undoActions = (undoable && item.instanceId && previous && previous.instanceId) ? [{
+        label: 'Rückgängig',
+        run: async () => {
+          const ok = await doEquip(previous, characterId, { undoable: false });
+          if (!ok) toast('Rückgängig fehlgeschlagen.', 'error', 3200);
+        }
+      }] : [];
+      toast('Item angelegt.', 'success', 8000, false, undoActions);
+      return true;
     } else {
       const msg = (result && result.error) || 'Ausrüsten fehlgeschlagen.';
-      if (isNotFoundError(msg)) { handleNotFound(item, 'Ausrüsten'); return; }
+      if (isNotFoundError(msg)) { handleNotFound(item, 'Ausrüsten'); return false; }
       if (outboxRetryable(msg)) {
         const count = enqueueOutbox({
           kind: 'equip', payload, characterId,
@@ -3475,10 +3504,11 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
         const queued = `${msg} – in den Ausgang gelegt (${count} warten).`;
         toast(queued, 'warning', 3400);
         showResult('Ausrüsten', [{ ok: false, text: queued }]);
-        return;
+        return false;
       }
       toast(msg, 'error', 3200);
       showResult('Ausrüsten', [{ ok: false, text: msg }]);
+      return false;
     }
   }
 
@@ -3504,7 +3534,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     // Bungie-1642: "There are no item slots available to transfer
     // this item." = Beutetaschen-Slots voll → Platz schaffen und
     // den Pull wiederholen (DIM move-aside).
-    if (!/no item slots|no room|full|space|destination/i.test(message)) return { failed: true, message };
+    if (!/1642|no item slots|no room|full|space|destination|kein platz|voll/i.test(message)) return { failed: true, message };
     // Platz schaffen: das niedrigste Power-Item derselben Kategorie
     // aus der Beutetasche in den Tresor.
     const bpList = ((data.backpack[characterId] || []))
@@ -4834,7 +4864,13 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
         if (item.equippable !== false) actions.push(`<button class="inv-popup-action equip" data-inv-act="equip-from-vault" data-inv-target="${esc(c.id)}"><span class="ai">✦</span>Anlegen auf ${esc(DIM.CLASS_NAMES[c.classType] || 'Hüter')}</button>`);
       }
     } else if (kind === 'postmaster') {
-      actions.push(`<span class="inv-popup-owned">Poststelle — im Spiel aufheben.</span>`);
+      // Poststelle per Pull-Kette bewegen (kein TransferItem, s. handleDrop).
+      for (const c of chars) {
+        const className = DIM.CLASS_NAMES[c.classType] || 'Hüter';
+        actions.push(`<button class="inv-popup-action vault" data-inv-act="to-char" data-inv-target="${esc(c.id)}"><span class="ai">📦</span>Auf ${esc(className)} holen</button>`);
+      }
+      actions.push(`<button class="inv-popup-action vault" data-inv-act="to-vault"><span class="ai">🗄</span>In den Tresor</button>`);
+      actions.push(`<span class="inv-popup-owned">Wird zuerst in die Beutetasche geholt.</span>`);
     } else if (kind === 'equipped') {
       actions.push(`<span class="inv-popup-owned">✓ angelegt</span>`);
       actions.push(`<span class="inv-popup-owned">Im Spiel ablegen, um es zu verschieben.</span>`);
@@ -8819,7 +8855,9 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
   function bungieErrorHint(message) {
     const text = String(message || '');
     if (isNotFoundError(text)) return 'Item wurde nicht gefunden – vermutlich schon verschoben. Anzeige wird aktualisiert.';
-    if (/429|rate.?limit|zu viele anfragen/i.test(text)) return 'Bungie begrenzt gerade die Anfragen. In 1–2 Minuten erneut versuchen.';
+    if (/1642|kein platz|voll/i.test(text)) return 'Ziel ist voll (Beutetasche oder Tresor). Erst Platz schaffen, dann erneut versuchen.';
+    if (/angelegt und kann so nicht bewegt/i.test(text)) return 'Item ist angelegt – im Spiel ablegen, dann erneut versuchen.';
+    if (/429|rate.?limit|zu viele anfragen|begrenzt gerade die anfragen/i.test(text)) return 'Bungie begrenzt gerade die Anfragen. In 1–2 Minuten erneut versuchen.';
     if (/maintenance|wartung/i.test(text)) return 'Bungie ist in Wartung. Später erneut versuchen.';
     if (/privacy|öffentlich|public/i.test(text)) return 'Das Bungie-Profil ist privat. In den Bungie-Datenschutzeinstellungen freigeben oder OAuth nutzen.';
     if (/api.?key|apikey/i.test(text)) return 'API-Key prüfen: Einstellungen → Bungie → API-Key.';

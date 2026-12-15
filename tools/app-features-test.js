@@ -158,6 +158,31 @@ check('ODER-Suche in der Inventarsuche', inventory.includes('splitOrGroups') && 
 check('Daten-Migration als eigenes Modul', read('electron/data-migration.js').includes('migrateInstalledDataToAppData'));
 check('Lokale API für Ausgang/Queue/Champion', read('electron/api-commands.js').includes('/action/outbox/send') && read('electron/api-commands.js').includes('/action/loadout/queue'));
 check('Bungie-Icon-Cache und Platzhalter', main.includes("protocol.handle('d2icon'") && index.includes('d2icon:') && read('renderer/styles.css').includes('Bungie-Icon-Platzhalter'));
+check('Bungie-Fehler-Mapper verdrahtet',
+  main.includes("require('./bungie-errors')") &&
+  main.includes('formatActionError(body)') &&
+  main.includes('bungieUserMessage({ code, status: body.ErrorStatus, message })') &&
+  inventory.includes('1642|no item slots') && inventory.includes('kein platz'));
+check('Overlay-Vollbild verdrahtet',
+  read('electron/config.js').includes('fullscreen: false') &&
+  main.includes('cfg.fullscreen === true') && main.includes('display.bounds') &&
+  index.includes('overlayFullscreen') && settings.includes('overlayFullscreen'));
+check('Fokus-Guard nimmt Shell aus',
+  main.includes('checkForegroundIsShell') &&
+  main.includes('SHELL_FOCUS_CLASSES') &&
+  main.includes('checkForegroundIsShell().then') &&
+  main.includes('Windows-Shell im Vordergrund'));
+check('Admin-Neustart verdrahtet',
+  preload.includes('app:restartElevated') && preload.includes('app:elevation-hint') &&
+  main.includes('PORTABLE_EXECUTABLE_FILE') && main.includes('-Verb RunAs') &&
+  main.includes('elevationLaunchTarget') &&
+  app.includes('onElevationHint') && settings.includes('focusRestartAdminBtn'));
+check('Update-Check ohne Auto-Update',
+  preload.includes('app:checkUpdate') &&
+  main.includes('checkForUpdate(app.getVersion())') &&
+  settings.includes('checkUpdateBtn') &&
+  read('electron/update-check.js').includes('api.github.com/repos/FreakItOut/Destiny-2-Tool-by-FreakItOut/releases/latest') &&
+  !read('electron/update-check.js').includes('createWriteStream'));
 check('Budget für den ersten Inventar-Render', inventory.includes('__D2_FIRST_RENDER_MS__') && inventory.includes('__D2_RENDER_BUDGET_MS__'));
 check('Web-Stub und Kategorie-Daten entfernt', !app.includes('const web = {') && !app.includes('APP_CATEGORY') && !app.includes('let categories ='));
 check('Controller ohne Webview-Option', !read('renderer/js/controller.js').includes('getActiveWebview: () =>'));

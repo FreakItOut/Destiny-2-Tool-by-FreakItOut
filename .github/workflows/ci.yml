@@ -74,6 +74,12 @@ jobs:
       - name: Icon-Assets
         run: node tools/icon-assets-test.js
 
+      - name: Bungie-Fehler-Mapper
+        run: node tools/bungie-errors-test.js
+
+      - name: Update-Check
+        run: node tools/update-check-test.js
+
       - name: Startup-Budget
         run: npm run test:perf
 

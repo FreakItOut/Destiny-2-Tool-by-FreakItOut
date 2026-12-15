@@ -1,6 +1,6 @@
 {
   "name": "frakitouts-destiny-2-tool",
-  "version": "1.18.5",
+  "version": "1.19.0",
   "description": "Destiny 2 Tool by FreakItOut – Webseiten-Overlay mit Tastatur- und Controller-Steuerung",
   "main": "electron/main.js",
   "author": "FreakItOut",
@@ -38,6 +38,7 @@
     "release:check": "node tools/release-check.js",
     "release": "npm run release:check && npm run dist && npm run release:check",
     "release:all": "node tools/release-all.js",
+    "bump": "node tools/bump-version.js",
     "preflight": "node tools/preflight.js",
     "baselines:update": "node tools/visual-baselines.js",
     "test:bundle": "node tools/bundle-budget.js",

@@ -698,6 +698,10 @@
               <span class="field-hint">Nur im Overlay-Modus – z. B. 120 % für 4K/HiDPI. Breite/Höhe und Position werden pro Monitor gemerkt.</span>
             </div>
             <div class="field">
+              <label class="check-row"><input id="overlayFullscreen" type="checkbox"><span>Overlay im Vollbild (bedeckt die Taskleiste)</span></label>
+              <span class="field-hint">Gilt beim nächsten Öffnen des Overlays.</span>
+            </div>
+            <div class="field">
               <label>Kalibrierung</label>
               <div class="input-row">
                 <button type="button" class="btn ghost small" data-overlay-calibrate="1080p">1080p</button>
@@ -1184,6 +1188,9 @@
                 <button id="focusClickThroughBtn" class="btn ghost small">Maus durchlassen</button>
               </div>
               <p id="focusAdminHint" class="field-hint">Die Administrator-Prüfung läuft im Hintergrund.</p>
+              <div class="field-actions-row">
+                <button id="focusRestartAdminBtn" type="button" class="btn ghost small">Als Administrator neu starten</button>
+              </div>
             </details>
 
             <details class="settings-group" open>
@@ -1851,6 +1858,14 @@
               <div><span>Chrome</span><strong id="aboutChrome">—</strong></div>
               <div><span>Konfiguration</span><strong id="aboutConfig" class="path">—</strong></div>
             </div>
+
+            <h4>Über / Updates</h4>
+            <div class="field-actions-row">
+              <button id="checkUpdateBtn" type="button" class="btn ghost small">Nach Updates suchen</button>
+              <button id="openReleaseBtn" type="button" class="btn ghost small" hidden>Release öffnen</button>
+            </div>
+            <p class="small-note" id="updateStatusText">Noch nicht geprüft.</p>
+            <p class="small-note">Keine automatische Installation – der Download läuft nur über die Release-Seite.</p>
 
             <h4>Globale Tastenkürzel</h4>
             <p class="small-note" id="aboutHotkeys">—</p>

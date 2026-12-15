@@ -2336,6 +2336,17 @@ api.onToast((payload) => {
   }));
   toast(payload.message, payload.kind || 'info', 3400, payload.force === true, mapped);
 });
+// Fokuswechsel wurde blockiert (Spiel läuft vermutlich als
+// Administrator): einmalig Neustart als Administrator anbieten.
+if (api.onElevationHint) api.onElevationHint(() => {
+  toast('Fokuswechsel wurde blockiert. Läuft Destiny 2 als Administrator, starte das Tool ebenfalls als Administrator neu.', 'warning', 12000, false, [{
+    label: 'Als Administrator neu starten',
+    run: async () => {
+      const result = await api.restartElevated().catch(() => null);
+      if (!result || !result.ok) toast((result && result.error) || 'Neustart als Administrator abgebrochen.', 'error', 3400);
+    }
+  }]);
+});
   // 'dashboard': Dashboard umschalten (globaler Kürzel-Pfad).
 api.onNavShortcut((payload) => {
   if (!payload || anyModalOpen()) return;

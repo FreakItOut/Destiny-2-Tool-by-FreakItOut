@@ -65,6 +65,8 @@ jobs:
           npm run test:migration
           npm run test:icons
           node tools/icon-assets-test.js
+          node tools/bungie-errors-test.js
+          node tools/update-check-test.js
           npm run test:perf
           npm run test:plugin
 

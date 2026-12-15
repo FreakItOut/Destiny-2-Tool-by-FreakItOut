@@ -6,6 +6,48 @@ All notable changes to this project. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the versioning
 follows [Semantic Versioning](https://semver.org/).
 
+## [1.19.0] – 2026-12-15
+
+### New
+
+- **Move postmaster items directly from the popup** – A postmaster item can now
+  be collected without dragging: "Pull to Titan/Hunter/Warlock" or "To the
+  vault". It is pulled to the backpack first (PullFromPostmaster) and then moved
+  to the target.
+- **Undo after moving and equipping** – The success toast offers "Undo": the
+  transfer goes back to its origin or the previous item is equipped again.
+- **Fullscreen overlay** – New setting "Overlay in fullscreen (covers the
+  taskbar)"; the overlay then uses the whole monitor instead of 88 % of the work
+  area (applies next time it opens).
+- **Admin hint with restart** – If focus switching fails and the tool is not
+  elevated, a hint with "Restart as administrator" appears (also works for the
+  portable version).
+- **Update notice** – Manual check against GitHub releases in the settings
+  (notice and link only, no download, no auto-update).
+
+### Fixed
+
+- **German Bungie error messages** – Common error codes (1623, 1642,
+  ItemIsEquipped, login, rate limit, maintenance …) are shown in German with
+  `(Code N)`; the raw English text goes to the log.
+- **Focus guard and taskbar** – While the overlay is open, focus is no longer
+  taken back while the taskbar, Start menu or search are in the foreground.
+- **Translation gaps** – Missing English texts are detected at runtime; several
+  gaps were closed.
+
+### Technical
+
+- New release tool `npm run bump -- <version>` updates app version, plugin
+  manifest, README download names and release notes header; `release-check` now
+  also requires changelog sections for the current version.
+- New tests: `bungie-errors-test` (19 checks), `update-check-test` (15); app
+  features 133 checks.
+- E2E 598 checks (STD); additional chains character→character, postmaster→other
+  character, equip failure case, undo and English runtime check.
+- Visual snapshots run with a frozen clock and fixed fixtures (dialogs, pages,
+  TV mode) – more stable baselines.
+- Bundle budget adjusted for the new modules (Electron JS 910,000 bytes).
+
 ## [1.18.5] – 2026-12-14
 
 ### Fixed

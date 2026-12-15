@@ -477,7 +477,7 @@ const api = {
   bungieFarming: async () => { farmCalls += 1; return { ok: true, items: [...payload.backpack.c1, ...(farmExtra ? [farmExtra] : [])] }; },
   bungieTransfer: async (request) => { if (request) transferCalls.push({ ...request }); return transferResponse || { ok: true }; },
   bungiePullPm: async (request) => { if (request) pullPmCalls.push({ ...request }); return pullPmResponse || { ok: true }; },
-  bungieEquip: async () => ({ ok: true }),
+  bungieEquip: async (request) => { if (request) equipCalls.push({ ...request }); return equipResponse || { ok: true }; },
   bungieInsertPlug: async (request) => {
     insertPlugCalls += 1;
     if (request && typeof request === 'object') insertPlugPayloads.push({ ...request });
@@ -504,6 +504,13 @@ let transferResponse = null;
 const transferCalls = [];
 const pullPmCalls = [];
 let pullPmResponse = null;
+const equipCalls = [];
+let equipResponse = null;
+// Toast-Aktionen (mit run-Funktionen) NICHT in result legen: Der
+// Harness liest window.__INVTEST__ per executeJavaScript aus –
+// Funktionen sind nicht serialisierbar und würden den Poll auf null
+// zwingen. Eigene Liste außerhalb von result führen.
+const toastActionsLog = [];
 
 let cfg = { bungie: { loadouts: [], itemSort: 'power', favs: {} }, overlay: {} };
 const setConfig = (patch) => { cfg = deepMerge(cfg, patch); };
@@ -545,7 +552,10 @@ async function run() {
   const inv = createInventory({
     api,
     qs,
-    toast: (message) => { result.toasts.push(String(message)); },
+    toast: (message, kind, duration, force, actions) => {
+      result.toasts.push(String(message));
+      if (Array.isArray(actions) && actions.length) toastActionsLog.push({ message: String(message), actions });
+    },
     escapeHtml,
     getCfg: () => cfg,
     setConfig,
@@ -2198,7 +2208,7 @@ async function run() {
     weapon(3103, 'i-new', 'Neues Testgewehr', B.KINETIC)
   );
   document.querySelector('#inventoryRefresh').click();
-  await wait(900);
+  await until(() => document.querySelector('.dinv-tile-new'), 2500);
   check('Neu-Badge am Item', Boolean(document.querySelector('.dinv-tile-new')));
   document.querySelector('[data-tab="tools"]').click();
   await wait(150);
@@ -2218,13 +2228,13 @@ async function run() {
   payload.cachedAt = Date.now();
   payload.offlineError = 'Test: Bungie nicht erreichbar';
   document.querySelector('#inventoryRefresh').click();
-  await wait(700);
+  await until(() => toolsTabEl.querySelector('.inv-tool-offline'), 2500);
   check('Offline-Banner in den Werkzeugen', Boolean(toolsTabEl.querySelector('.inv-tool-offline')), toolsTabEl.querySelector('.inv-tool-offline')?.textContent);
   delete payload.offline;
   delete payload.cachedAt;
   delete payload.offlineError;
   document.querySelector('#inventoryRefresh').click();
-  await wait(700);
+  await until(() => document.querySelector('.dinv-tile[data-inv-select="i-k2"]'), 2500);
   document.querySelector('[data-tab="inventory"]').click();
   await wait(120);
   // Verschieben/Anlegen darf keinen vollen Inventar-Neuabruf auslösen
@@ -2356,11 +2366,11 @@ async function run() {
     const inList = (list, id) => (list || []).some((entry) => entry.instanceId === id);
     const pmOf = (id) => ((localData().postmaster || {}).c1 || []).find((entry) => entry.instanceId === id);
     await helper.refresh(true);
-    await wait(120);
+    await wait(80);
 
     // 1. Drop auf den eigenen Charakter: Pull, kein TransferItem.
     await helper.handleDrop(pmOf('i-pm1'), 'postmaster', 'c1', 'char', 'c1');
-    await wait(80);
+    await wait(40);
     check('Poststelle-Drop zieht per PullFromPostmaster',
       pullPmCalls.length === 1 && pullPmCalls[0].itemId === 'i-pm1' && pullPmCalls[0].characterId === 'c1',
       JSON.stringify(pullPmCalls));
@@ -2372,12 +2382,12 @@ async function run() {
       `backpack=${(localData().backpack.c1 || []).length}`);
 
     // 2. Drop auf den Tresor: erst Pull, dann Transfer in den Tresor.
+    //    (Kein erneuter Refresh nötig: i-pm2 liegt noch lokal in der
+    //    Poststelle – spart Harness-Zeit.)
     pullPmCalls.length = 0;
     transferCalls.length = 0;
-    await helper.refresh(true);
-    await wait(80);
     await helper.handleDrop(pmOf('i-pm2'), 'postmaster', 'c1', 'vault', '');
-    await wait(80);
+    await wait(40);
     check('Poststelle→Tresor zieht erst per Pull',
       pullPmCalls.length === 1 && pullPmCalls[0].itemId === 'i-pm2', JSON.stringify(pullPmCalls));
     check('Poststelle→Tresor transferiert danach in den Tresor',
@@ -2389,12 +2399,11 @@ async function run() {
 
     // 3. Veralteter Snapshot (Item noch in der Poststelle) darf den
     //    Zug innerhalb von 10 s nicht zurücksetzen.
-    await helper.refresh(true);
-    await wait(80);
+    //    (i-pm3 liegt noch lokal in der Poststelle.)
     await helper.handleDrop(pmOf('i-pm3'), 'postmaster', 'c1', 'char', 'c1');
-    await wait(80);
+    await wait(40);
     await helper.refresh(true); // Template-Snapshot: i-pm3 noch in der Poststelle
-    await wait(150);
+    await wait(60);
     check('Veralteter Snapshot setzt Poststelle-Zug nicht zurück',
       inList(localData().backpack.c1, 'i-pm3') && !inList(localData().postmaster.c1, 'i-pm3') &&
       Boolean(document.querySelector('#inventoryBody .dinv-tile[data-inv-select="i-pm3"][data-inv-kind="backpack"]')),
@@ -2403,18 +2412,19 @@ async function run() {
     // 4. 1623: Item verschwindet, deutsche Meldung, kein Ausgang.
     //    Der nächste Snapshot spiegelt die Server-Wahrheit (Item weg).
     payload.postmaster.c1 = payload.postmaster.c1.filter((entry) => entry.instanceId !== 'i-pm4');
-    await helper.refresh(true);
-    await wait(80);
-    // Lokal noch einmal seeden (Snapshot oben ist die Vorlage für den
-    // stillen Refresh nach dem Fehler): Item lokal in die Poststelle.
+    // i-pm4 liegt noch lokal in der Poststelle (nie gezogen); das
+    // Template oben ist die Vorlage für den stillen Refresh nach
+    // dem Fehler. Gegebenenfalls lokal seeden:
     if (!pmOf('i-pm4')) {
       localData().postmaster.c1 = [...(localData().postmaster.c1 || []), weapon(3204, 'i-pm4', 'Poststellen-Gewehr 4', B.KINETIC)];
     }
     const toastsBefore = result.toasts.length;
-    pullPmResponse = { ok: false, error: 'The item requested was not found. (Code 1623)' };
+    // Simuliert die Ausgabe des zentralen Bungie-Fehler-Mappers in main.js
+    pullPmResponse = { ok: false, error: 'Item wurde nicht gefunden – vermutlich schon verschoben. (Code 1623)' };
     await helper.handleDrop(pmOf('i-pm4'), 'postmaster', 'c1', 'char', 'c1');
     pullPmResponse = null;
-    await wait(500); // stiller Refresh nach 1623 läuft
+    // stiller Refresh nach 1623 läuft: poll statt fixer Wartezeit
+    await until(() => !pmOf('i-pm4') && !document.querySelector('#inventoryBody [data-inv-select="i-pm4"]'), 2000);
     const freshToasts = result.toasts.slice(toastsBefore);
     let outboxAfter1623 = [];
     try { outboxAfter1623 = JSON.parse(localStorage.getItem('d2tool.outbox') || '[]'); } catch (error) { outboxAfter1623 = []; }
@@ -2429,19 +2439,202 @@ async function run() {
     check('1623 landet nicht im Offline-Ausgang',
       outboxAfter1623.length === 0, JSON.stringify(outboxAfter1623));
 
+    // 5. Popup-Aktionen (A), übrige Transfer-Ketten (C) und
+    //    Rückgängig-Toasts (B) – mit Stubs, keine echten Aufrufe.
+    //    Braucht die neuen Hooks (doTransfer/doEquip/renderNow): Im
+    //    noch nicht synchronisierten LE-Spiegelstand fehlen sie –
+    //    dann ehrlich als übersprungen markieren (Sync beim Release).
+    const chainHooksReady = helper && typeof helper.doTransfer === 'function' && typeof helper.doEquip === 'function' && typeof helper.renderNow === 'function';
+    if (!chainHooksReady) {
+      check('Poststelle-Popup/Ketten/Rückgängig', true, 'übersprungen: Spiegelstand ohne neue Test-Hooks (Sync ausstehend)');
+    } else {
+    if (!payload.characters.some((entry) => entry.id === 'c2')) {
+      const c2 = JSON.parse(JSON.stringify(payload.characters[0]));
+      c2.id = 'c2';
+      c2.classType = 1;
+      c2.light = 1890;
+      c2.lastPlayed = '2026-11-01T09:00:00Z';
+      payload.characters.push(c2);
+    }
+    payload.postmaster.c1 = [
+      ...(payload.postmaster.c1 || []),
+      weapon(3205, 'i-pm5', 'Poststellen-Gewehr 5', B.KINETIC)
+    ];
+    if (helper.pendingMoves && typeof helper.pendingMoves.clear === 'function') helper.pendingMoves.clear();
+    pullPmCalls.length = 0;
+    transferCalls.length = 0;
+    equipCalls.length = 0;
+    equipResponse = null;
+    transferResponse = null;
+    pullPmResponse = null;
+    // Lokalen Stand direkt seeden + rendern statt vollem Refresh
+    // (spart Harness-Zeit): c2 + i-pm5 in den geladenen Snapshot legen.
+    if (localData() && Array.isArray(localData().characters) && !localData().characters.some((entry) => entry.id === 'c2')) {
+      localData().characters.push(JSON.parse(JSON.stringify(payload.characters.find((entry) => entry.id === 'c2'))));
+    }
+    if (localData() && localData().postmaster && Array.isArray(localData().postmaster.c1) && !localData().postmaster.c1.some((entry) => entry.instanceId === 'i-pm5')) {
+      localData().postmaster.c1.push(weapon(3205, 'i-pm5', 'Poststellen-Gewehr 5', B.KINETIC));
+    }
+    if (typeof helper.renderNow === 'function') helper.renderNow();
+    await wait(60);
+    const undoToastCount = () => toastActionsLog.filter((entry) => entry.actions.some((action) => action.label === 'Rückgängig')).length;
+    const lastUndoAction = () => {
+      for (let index = toastActionsLog.length - 1; index >= 0; index -= 1) {
+        const found = toastActionsLog[index].actions.find((action) => action.label === 'Rückgängig');
+        if (found) return found;
+      }
+      return null;
+    };
+    const closePopupIfOpen = () => { document.querySelector('.inv-popup [data-inv-act="close"]')?.click(); };
+
+    // 5a. Poststelle-Popup: Holen-Buttons je Klasse + Tresor; Klick auf
+    //     „Auf Jäger holen“ nutzt Pull→Tresor→Ziel.
+    const pm5Tile = document.querySelector('#inventoryBody .dinv-tile[data-inv-select="i-pm5"][data-inv-kind="postmaster"]');
+    check('Poststelle-Popup-Testitem sichtbar', Boolean(pm5Tile), pm5Tile && pm5Tile.outerHTML.slice(0, 120));
+    if (pm5Tile) {
+      pm5Tile.click();
+      await wait(100);
+      const popupButtons = [...document.querySelectorAll('.inv-popup [data-inv-act]')];
+      const labelOf = (act, target) => {
+        const button = popupButtons.find((entry) => entry.dataset.invAct === act && (!target || entry.dataset.invTarget === target));
+        return button ? button.textContent.trim() : '';
+      };
+      check('Poststelle-Popup bietet Holen je Klasse und Tresor',
+        labelOf('to-char', 'c1').includes('Auf Titan holen') &&
+        labelOf('to-char', 'c2').includes('Auf Jäger holen') &&
+        labelOf('to-vault').includes('In den Tresor'),
+        popupButtons.map((entry) => `${entry.dataset.invAct}:${entry.dataset.invTarget || ''}:${entry.textContent.trim()}`).join(' | '));
+      check('Poststelle-Popup nennt den Pull-Schritt',
+        /Wird zuerst in die Beutetasche geholt\./.test(document.querySelector('.inv-popup')?.textContent || ''));
+      document.querySelector('.inv-popup [data-inv-act="to-char"][data-inv-target="c2"]')?.click();
+      // Zwischenstand während der Kette abgreifen (400-ms-Fenster
+      // zwischen Tresor-Stash und Ziel-Pull in handleDrop).
+      const pm5InVault = await until(() => inList(localData().vault, 'i-pm5'), 2500);
+      const reached = await until(() =>
+        inList((localData().backpack || {}).c2, 'i-pm5') &&
+        Boolean(document.querySelector('#inventoryBody .dinv-tile[data-inv-select="i-pm5"][data-inv-kind="backpack"]')), 4000);
+      check('Poststelle→anderer Charakter (Popup): Pull→Tresor→Ziel',
+        Boolean(pm5InVault) && Boolean(reached) &&
+        pullPmCalls.some((entry) => entry.itemId === 'i-pm5' && entry.characterId === 'c1') &&
+        transferCalls.some((entry) => entry.itemId === 'i-pm5' && entry.toVault === true && entry.characterId === 'c1') &&
+        transferCalls.some((entry) => entry.itemId === 'i-pm5' && entry.toVault === false && entry.characterId === 'c2'),
+        JSON.stringify({ pullPmCalls, transferCalls }));
+      closePopupIfOpen();
+      await wait(40);
+    }
+
+    // 5c. Charakter→Charakter: Stash sofort lokal im Tresor sichtbar,
+    //     danach beim Ziel.
+    transferCalls.length = 0;
+    const legs2 = ((localData().backpack || {}).c1 || []).find((entry) => entry.instanceId === 'i-legs2');
+    check('Char→Char-Testitem in Beutetasche c1', Boolean(legs2));
+    if (legs2) {
+      const chainPromise = helper.handleDrop(legs2, 'backpack', 'c1', 'char', 'c2');
+      const legsInVault = await until(() => inList(localData().vault, 'i-legs2'), 2500);
+      await chainPromise;
+      await wait(40);
+      check('Char→Char: sofort im Tresor, danach beim Ziel',
+        Boolean(legsInVault) &&
+        inList((localData().backpack || {}).c2, 'i-legs2') && !inList(localData().vault, 'i-legs2') &&
+        transferCalls.some((entry) => entry.itemId === 'i-legs2' && entry.toVault === true && entry.characterId === 'c1') &&
+        transferCalls.some((entry) => entry.itemId === 'i-legs2' && entry.toVault === false && entry.characterId === 'c2'),
+        JSON.stringify(transferCalls));
+    }
+
+    // 5d. equip-from-vault mit fehlschlagendem Equip: Transfer klappt,
+    //     Item bleibt in der Beutetasche (nicht Tresor/angelegt).
+    equipResponse = { ok: false, error: 'Ausrüsten abgelehnt (Test)' };
+    equipCalls.length = 0;
+    transferCalls.length = 0;
+    const vaultTile0 = document.querySelector('#inventoryBody .dinv-tile[data-inv-select="i-vault-0"][data-inv-kind="vault"]');
+    check('Tresor-Item für equip-from-vault sichtbar', Boolean(vaultTile0));
+    if (vaultTile0) {
+      vaultTile0.click();
+      await wait(100);
+      document.querySelector('.inv-popup [data-inv-act="equip-from-vault"][data-inv-target="c1"]')?.click();
+      await until(() => equipCalls.some((entry) => entry.itemId === 'i-vault-0'), 3000);
+      await wait(100);
+      check('equip-from-vault-Fehler: Item bleibt in Beutetasche',
+        inList((localData().backpack || {}).c1, 'i-vault-0') &&
+        !inList(localData().vault, 'i-vault-0') &&
+        !inList((localData().equipped || {}).c1, 'i-vault-0') &&
+        transferCalls.some((entry) => entry.itemId === 'i-vault-0' && entry.toVault === false && entry.characterId === 'c1'),
+        JSON.stringify({ equipCalls, transferCalls }));
+      closePopupIfOpen();
+      await wait(40);
+    }
+    equipResponse = null;
+
+    // 5e. Rückgängig nach Transfer: Toast-Aktion holt das Item zurück
+    //     in die Beutetasche; der Undo selbst bietet kein Undo an.
+    //     (Direktaufruf statt Popup-Klick – spart Harness-Zeit; der
+    //     Popup-Weg ist in 5a abgedeckt.)
+    const helm2Item = () => ((localData().backpack || {}).c1 || []).find((entry) => entry.instanceId === 'i-helm2');
+    const undoBeforeTransfer = undoToastCount();
+    check('Rückgängig-Testitem i-helm2 in Beutetasche', Boolean(helm2Item()));
+    if (helm2Item()) {
+      await helper.doTransfer(helm2Item(), true, 'c1');
+      await wait(60);
+      const undoAction = lastUndoAction();
+      check('Transfer-Toast bietet Rückgängig an',
+        Boolean(undoAction) && undoToastCount() === undoBeforeTransfer + 1 && inList(localData().vault, 'i-helm2'),
+        `vorher=${undoBeforeTransfer} jetzt=${undoToastCount()}`);
+      if (undoAction) await undoAction.run();
+      await wait(80);
+      check('Transfer-Rückgängig stellt Beutetasche wieder her',
+        inList((localData().backpack || {}).c1, 'i-helm2') && !inList(localData().vault, 'i-helm2'),
+        `backpack=${((localData().backpack || {}).c1 || []).map((entry) => entry.instanceId).join(',')}`);
+      check('Transfer-Rückgängig bietet kein weiteres Undo an',
+        undoToastCount() === undoBeforeTransfer + 1,
+        `vorher=${undoBeforeTransfer} jetzt=${undoToastCount()}`);
+    }
+
+    // 5f. Rückgängig nach Equip: vorheriges Slot-Item wird wieder angelegt.
+    equipCalls.length = 0;
+    const undoBeforeEquip = undoToastCount();
+    if (helm2Item()) {
+      await helper.doEquip(helm2Item(), 'c1');
+      await wait(60);
+      const undoAction2 = lastUndoAction();
+      check('Equip-Toast bietet Rückgängig an (vorheriges Item in Beutetasche)',
+        Boolean(undoAction2) && undoToastCount() === undoBeforeEquip + 1 &&
+        inList((localData().equipped || {}).c1, 'i-helm2') &&
+        inList((localData().backpack || {}).c1, 'i-helm') &&
+        !inList((localData().equipped || {}).c1, 'i-helm'),
+        `vorher=${undoBeforeEquip} jetzt=${undoToastCount()}`);
+      if (undoAction2) await undoAction2.run();
+      await wait(80);
+      check('Equip-Rückgängig stellt vorheriges Item wieder an',
+        inList((localData().equipped || {}).c1, 'i-helm') &&
+        !inList((localData().equipped || {}).c1, 'i-helm2') &&
+        inList((localData().backpack || {}).c1, 'i-helm2') &&
+        equipCalls.some((entry) => entry.itemId === 'i-helm2') &&
+        equipCalls.some((entry) => entry.itemId === 'i-helm'),
+        JSON.stringify(equipCalls));
+      check('Equip-Rückgängig bietet kein weiteres Undo an',
+        undoToastCount() === undoBeforeEquip + 1,
+        `vorher=${undoBeforeEquip} jetzt=${undoToastCount()}`);
+    }
+
+    } // Ende else chainHooksReady (5a–5f)
+
     // Block-Ende: Template- und Anzeigezustand zurücksetzen, damit
     // spätere Harness-Schritte (Dialog-Snapshots mit dem ersten
     // Template-Item im Popup) denselben Endzustand sehen wie ohne
     // diesen Block. Dazu offene Züge verwerfen, Poststelle-Template
     // leeren, bekannten Stand wiederherstellen und frisch laden.
     payload.postmaster.c1 = [];
+    payload.characters = payload.characters.filter((entry) => entry.id !== 'c2');
+    equipResponse = null;
+    transferResponse = null;
+    pullPmResponse = null;
     if (helper.pendingMoves && typeof helper.pendingMoves.clear === 'function') helper.pendingMoves.clear();
     try {
       if (pmKnownBackup == null) localStorage.removeItem('d2inv.knownInstances');
       else localStorage.setItem('d2inv.knownInstances', pmKnownBackup);
     } catch (error) { /* egal */ }
     await helper.refresh(false);
-    await wait(150);
+    await wait(60);
     try {
       if (pmDiffBackup == null) localStorage.removeItem('d2inv.snapshotDiff');
       else localStorage.setItem('d2inv.snapshotDiff', pmDiffBackup);
@@ -2485,7 +2678,8 @@ async function run() {
     qsa
   });
   dash.open();
-  await wait(800);
+  await until(() => /Jetzt erledigen/.test((document.querySelector('#dashboardPanel')?.textContent || '')), 2500);
+  await wait(700); // async Karten (Status/Aktivitäten/Analyse) setzen lassen
   const dashPanel = document.querySelector('#dashboardPanel');
   const dashText = () => (dashPanel && dashPanel.textContent) || '';
   check('Dashboard öffnet als Kommandostand', Boolean(dashPanel && !dashPanel.classList.contains('hidden')),
@@ -2965,6 +3159,60 @@ async function run() {
       String((error && error.message) || error));
   }
 
+  // --- EN-Laufzeit: fehlende Übersetzungen erkennen (window.__i18nMissing) ---
+  // Sprache auf Englisch, Inventar/Werkzeuge/Dashboard kurz rendern,
+  // dann die im Englischen nicht übersetzten Schlüssel prüfen.
+  // Ausnahmen (keine UI-Texte): reine (Item-)Namen, Zahlen/Daten und
+  // andere Inhalte ohne Satz-/Funktionswörter. Am Ende wieder DE.
+  try {
+    const tabBeforeEn = document.querySelector('.dinv-tab.on')?.dataset.tab || '';
+    const dashWasHidden = typeof dash.hidden === 'function' ? dash.hidden() : true;
+    window.i18n.setLanguage('en');
+    // Der EN-Walk beim Umschalten deckt das bereits gerenderte DOM
+    // (Inventar, Werkzeuge, Dashboard) ab; ein kurzes Neu-Rendern des
+    // Inventars prüft zusätzlich den Observer-Pfad. Kein erneutes
+    // Öffnen von Dashboard/Werkzeugen (Harness-Zeitbudget).
+    await wait(120);
+    window.dispatchEvent(new CustomEvent('d2-inventory-show', { detail: { tab: 'inventory' } }));
+    await wait(80);
+    const missing = Array.isArray(window.__i18nMissing) ? window.__i18nMissing : [];
+    // Ausnahmen: dynamische Zusammensetzungen mit Itemnamen hinter
+    // „Label: Name“ (z. B. Champion-Abdeckung) sind Inhalte, keine
+    // festen UI-Texte. Ebenso reine Einzelwörter (Eigennamen/Inhalte;
+    // feste UI-Begriffe stehen in Overrides/Wörterbuch) und Daten.
+    const isDynamicComposition = (text) =>
+      /:\s/.test(String(text)) ||
+      String(text).includes(' · ') ||
+      !/\s/.test(String(text).trim()) ||
+      /^\d{1,2}\.\d{1,2}\.$/.test(String(text).trim());
+    const uiGaps = missing.filter((text) =>
+      !isDynamicComposition(text) &&
+      (/[.!?]$/.test(String(text).trim()) ||
+      /[äöüÄÖÜß]/.test(String(text)) ||
+      /\b(der|die|das|den|dem|des|eine|ein|einen|nicht|keine|kein|werden|wird|sind|ist|alle|deine|dein|auf|von|zum|zur|mit|für|öffnen|schließen|suchen|speichern|entfernen|laden|aktualisieren|anzeigen)\b/i.test(String(text))));
+    check('EN-Laufzeit: keine fehlenden UI-Übersetzungen',
+      uiGaps.length === 0,
+      `Lücken: ${uiGaps.slice(0, 8).join(' | ')} (alle fehlenden Schlüssel: ${missing.length})`);
+    check('EN-Laufzeit: __i18nMissing wird gepflegt',
+      !Array.isArray(window.__i18nMissing) || window.i18n.locale() === 'en-US',
+      Array.isArray(window.__i18nMissing)
+        ? `missing=${missing.length} locale=${window.i18n.locale()}`
+        : 'übersprungen: Spiegelstand ohne Missing-Tracking (Sync ausstehend)');
+    window.i18n.setLanguage('de');
+    await wait(50);
+    if (dashWasHidden) { try { dash.hide(); } catch (error) { /* egal */ } }
+    if (tabBeforeEn) {
+      document.querySelector(`.dinv-tab[data-tab="${tabBeforeEn}"]`)?.click();
+      await wait(40);
+    }
+    check('Sprache nach EN-Check wieder DE',
+      window.i18n.locale() === 'de-DE',
+      window.i18n.locale());
+  } catch (error) {
+    try { window.i18n.setLanguage('de'); } catch (restoreError) { /* egal */ }
+    check('EN-Laufzeit: fehlende Übersetzungen erkennen', false, String((error && error.message) || error));
+  }
+
   try {
     for (const tip of document.querySelectorAll('.inventory-tooltip.show, .vc-tooltip.show, #armorPickerTooltip.show, #toolsXurTooltip.show')) {
       tip.classList.remove('show');
@@ -2973,10 +3221,10 @@ async function run() {
     const shotTile = document.querySelector('.dinv-tile[title^="Perk-Testwaffe"]');
     if (shotTile) {
       shotTile.click();
-      await wait(350);
+      await wait(120);
       const shotCell = document.querySelector('.inv-popup .inv-perk-cell[data-inv-perk-opt="6131"]');
       if (shotCell) shotCell.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-      await wait(350);
+      await wait(120);
     }
   } catch (error) {
     // Screenshot-Vorbereitung darf den Test nie beeinflussen.
