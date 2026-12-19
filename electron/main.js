@@ -19,7 +19,7 @@
 const path = require('node:path');
 const { parseDeepLink } = require('./deeplink');
 const { formatActionError, bungieUserMessage } = require('./bungie-errors');
-const { checkForUpdate } = require('./update-check');
+const { checkForUpdate, shouldRunStartupUpdateCheck, startupUpdatePayload } = require('./update-check');
 const { LOCAL_API_COMMANDS, API_CHANGELOG } = require('./api-commands');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -595,6 +595,10 @@ let windowPinned = false;
 // holen wir beim Ausblenden den Fokus zurück (nicht, wenn der Nutzer
 // bewusst aus einem anderen Programm ins Overlay gewechselt ist).
 let overlayOpenedFromGame = false;
+// Vorübergehend wegen eines fremden Vordergrundprogramms ausgeblendet
+// (bleibt im Overlay-Modus und erscheint automatisch wieder).
+let overlayAutoHidden = false;
+let overlayAutoHiddenClickThrough = false;
 let gameTimer = null;
 let boundsTimer = null;
 let hotkeysEnabled = true;
@@ -11189,6 +11193,7 @@ function overlayState() {
   return {
     mode,
     visible: overlayVisible,
+    autoHidden: overlayAutoHidden,
     clickThrough,
     opacity: config.get().overlay.opacity
   };
@@ -11513,22 +11518,26 @@ function ensureOverlayFocus(reason) {
 // an sich.
 let focusWatchdog = null;
 
-// Windows-Shell (Taskleiste/Startmenü/Suche) im Vordergrund: Der
-// Nutzer bedient bewusst die Shell – den Fokus dann NICHT
-// zurückholen. Prüfung asynchron per PowerShell (FOCUS_TYPES/
-// GetClassName) und gedrosselt (max. alle 2 s, laufende Prüfung
-// wiederverwenden) statt bei jedem 500-ms-Takt.
+// Vordergrund-Erkennung (Name+Klasse+Prozess+Fensterhandle) über
+// FOCUS_TYPES/GetClassName – gedrosselt (~2 s Cache, laufende Prüfung
+// wird wiederverwendet). Erkennt Destiny 2, eigene Fenster sowie
+// fremde Programme inklusive Taskleiste/Startmenü.
 const SHELL_FOCUS_NAMES = new Set(['explorer', 'startmenuexperiencehost', 'shellexperiencehost', 'searchhost']);
 const SHELL_FOCUS_CLASSES = new Set(['Shell_TrayWnd', 'Shell_SecondaryTrayWnd', 'Progman', 'WorkerW']);
-let shellFocusPromise = null;
-let shellFocusCheckedAt = 0;
-let shellFocusIsShell = false;
+const FOREGROUND_CACHE_MS = 2000;
+let foregroundInfoPromise = null;
+let foregroundInfoCheckedAt = 0;
+let foregroundInfoCache = null;
+let foregroundAutoCheckPending = false;
 let shellFocusCheckPending = false;
 
-function checkForegroundIsShell() {
-  if (shellFocusPromise) return shellFocusPromise;
-  if (Date.now() - shellFocusCheckedAt < 2000) return Promise.resolve(shellFocusIsShell);
-  shellFocusCheckedAt = Date.now();
+function checkForegroundInfo() {
+  if (foregroundInfoPromise) return foregroundInfoPromise;
+  if (foregroundInfoCache && Date.now() - foregroundInfoCheckedAt < FOREGROUND_CACHE_MS) {
+    return Promise.resolve(foregroundInfoCache);
+  }
+  foregroundInfoCheckedAt = Date.now();
+  const overlayHwnd = win && !win.isDestroyed() ? hwndOf(win) : 0;
   const script = focusPrelude().concat([
     '$fg = [D2Focus]::GetForegroundWindow()',
     '$fgPid = 0',
@@ -11541,38 +11550,123 @@ function checkForegroundIsShell() {
     '$fgClassBuffer = New-Object System.Text.StringBuilder 256',
     '[void][D2Focus]::GetClassName($fg, $fgClassBuffer, 256)',
     '$fgClass = $fgClassBuffer.ToString()',
-    '[Console]::Out.WriteLine("$fgName|$fgClass")'
+    '$fgHandle = 0',
+    'try { $fgHandle = $fg.ToInt64() } catch { }',
+    '[Console]::Out.WriteLine("$fgName|$fgClass|$fgPid|$fgHandle")'
   ]).join('\n');
-  shellFocusPromise = new Promise((resolve) => {
+  foregroundInfoPromise = new Promise((resolve) => {
     execFile(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-Command', script],
       { windowsHide: true, timeout: 8000 },
       (error, stdout) => {
-        shellFocusPromise = null;
-        if (error) {
-          shellFocusIsShell = false;
-        } else {
+        foregroundInfoPromise = null;
+        let info = {
+          ok: false,
+          name: '',
+          cls: '',
+          pid: 0,
+          hwnd: 0,
+          isShell: false,
+          isDestiny: false,
+          isOwn: false,
+          isForeign: false
+        };
+        if (!error) {
           const parts = String(stdout || '').trim().split('|');
           const name = String(parts[0] || '').trim().toLowerCase();
           const cls = String(parts[1] || '').trim();
-          shellFocusIsShell = SHELL_FOCUS_NAMES.has(name) || SHELL_FOCUS_CLASSES.has(cls);
+          const pid = Math.round(Number(parts[2]) || 0);
+          const hwnd = Math.round(Number(parts[3]) || 0);
+          const isOwn = Boolean((overlayHwnd && hwnd && hwnd === overlayHwnd) || (pid && pid === process.pid));
+          const isDestiny = name === 'destiny2';
+          const isShell = SHELL_FOCUS_NAMES.has(name) || SHELL_FOCUS_CLASSES.has(cls);
+          info = {
+            ok: true,
+            name,
+            cls,
+            pid,
+            hwnd,
+            isShell,
+            isDestiny,
+            isOwn,
+            // Alles, was weder Destiny 2 noch ein eigenes Fenster ist
+            // (inkl. Taskleiste/Startmenü), gilt als fremdes Programm.
+            isForeign: !isOwn && !isDestiny
+          };
         }
-        resolve(shellFocusIsShell);
+        foregroundInfoCache = info;
+        resolve(info);
       }
     );
   });
-  return shellFocusPromise;
+  return foregroundInfoPromise;
+}
+
+function checkForegroundIsShell() {
+  return checkForegroundInfo().then((info) => Boolean(info && info.isShell));
+}
+
+// Overlay vorübergehend ausblenden: Overlay-Modus bleibt aktiv, Layout
+// und Einstellungen bleiben unangetastet, Fokus wird nicht zurückgeholt.
+function autoHideOverlayOnForeignFocus(info) {
+  if (!win || win.isDestroyed() || mode !== 'overlay' || !overlayVisible) return overlayState();
+  overlayAutoHidden = true;
+  overlayAutoHiddenClickThrough = clickThrough;
+  overlayVisible = false;
+  clickThrough = false;
+  focusLostSince = 0;
+  try { win.setIgnoreMouseEvents(true, { forward: false }); } catch (error) {}
+  try { win.setOpacity(0); } catch (error) {}
+  try { win.setAlwaysOnTop(false); } catch (error) {}
+  try { win.setFocusable(false); } catch (error) {}
+  try { win.setSkipTaskbar(true); } catch (error) {}
+  try { win.blur(); } catch (error) {}
+  logInfo('Overlay automatisch ausgeblendet: anderes Programm im Vordergrund', {
+    vordergrund: info && info.name ? `${info.name}${info.cls ? '|' + info.cls : ''}` : 'unbekannt'
+  });
+  send('overlay:state', overlayState());
+  updateTray();
+  return overlayState();
+}
+
+function restoreAutoHiddenOverlay(reason) {
+  if (!overlayAutoHidden || !win || win.isDestroyed() || mode !== 'overlay') return overlayState();
+  const restoreClickThrough = overlayAutoHiddenClickThrough;
+  overlayAutoHidden = false;
+  overlayAutoHiddenClickThrough = false;
+  logInfo('Overlay automatisch wieder angezeigt: Destiny 2 im Vordergrund', { reason });
+  const state = showOverlayWindow();
+  if (restoreClickThrough) return setClickThrough(true);
+  return state;
 }
 
 function startFocusWatchdog() {
   if (focusWatchdog) return;
   focusWatchdog = setInterval(() => {
+    const cfg = config.get();
+    if (mode === 'overlay' && cfg.overlay.hideOnForeignFocus === true && !SMOKE && !SCREENSHOT) {
+      const shouldWatch = overlayVisible || overlayAutoHidden;
+      if (shouldWatch && !foregroundAutoCheckPending) {
+        foregroundAutoCheckPending = true;
+        checkForegroundInfo().then((info) => {
+          foregroundAutoCheckPending = false;
+          if (!info || !info.ok || mode !== 'overlay') return;
+          if (overlayVisible && info.isForeign) {
+            autoHideOverlayOnForeignFocus(info);
+            return;
+          }
+          if (overlayAutoHidden && info.isDestiny) {
+            restoreAutoHiddenOverlay('spiel-im-vordergrund');
+          }
+        }).catch(() => { foregroundAutoCheckPending = false; });
+      }
+    }
     if (!overlayFocusAllowed()) {
       focusLostSince = 0;
       return;
     }
-    const guard = config.get().gamepad.focusGuard || 'always';
+    const guard = cfg.gamepad.focusGuard || 'always';
     if (guard === 'off') {
       focusLostSince = 0;
       return;
@@ -11583,14 +11677,13 @@ function startFocusWatchdog() {
     }
     if (win.isFocused()) {
       focusLostSince = 0;
-      shellFocusIsShell = false;
       return;
     }
     if (!focusLostSince) {
       focusLostSince = Date.now();
       return;
     }
-    const grace = Math.max(0, Math.min(10000, Number(config.get().gamepad.focusGuardGraceMs) || 0));
+    const grace = Math.max(0, Math.min(10000, Number(cfg.gamepad.focusGuardGraceMs) || 0));
     if (Date.now() - focusLostSince < grace) return;
     // Shell-Ausnahme: Taskleiste/Startmenü im Vordergrund – Nutzer
     // bedient sie bewusst, Fokus nicht zurückholen.
@@ -11615,6 +11708,8 @@ function startFocusWatchdog() {
 // Overlay sichtbar machen: Position, Stil und Fokus an einer Stelle.
 function presentOverlay(reason) {
   const cfg = config.get();
+  overlayAutoHidden = false;
+  overlayAutoHiddenClickThrough = false;
   focusLostSince = 0;
   focusGuardUntil = Date.now() + 10000;
   win.setAlwaysOnTop(true);
@@ -11688,6 +11783,8 @@ function showOverlayWindow() {
 function hideOverlayWindow() {
   if (!win || win.isDestroyed() || mode !== 'overlay') return overlayState();
   overlayVisible = false;
+  overlayAutoHidden = false;
+  overlayAutoHiddenClickThrough = false;
   clickThrough = false;
   // Das Fenster bleibt bewusst am Leben (nur unsichtbar und
   // klickdurchlässig). So laufen Timer und die Controller-Abfrage
@@ -11709,6 +11806,8 @@ function leaveOverlay() {
   if (mode !== 'overlay') return overlayState();
   mode = 'window';
   overlayVisible = false;
+  overlayAutoHidden = false;
+  overlayAutoHiddenClickThrough = false;
   clickThrough = false;
   overlayOpenedFromGame = false;
 
@@ -13403,6 +13502,30 @@ function configTransferReadPayload(raw) {
 // Offener Import: erst nach der Bestätigung im Renderer anwenden.
 let configTransferPending = null;
 
+// Manuelle Update-Prüfung (kein Auto-Update/-Download).
+// Wird zusätzlich einmal pro Sitzung still beim Start ausgeführt, wenn
+// behavior.updateCheckOnStart aktiv ist und kein Test-/Screenshot-Lauf vorliegt.
+let startupUpdateChecked = false;
+function maybeCheckUpdateOnStartup() {
+  if (!shouldRunStartupUpdateCheck({
+    enabled: config.get().behavior.updateCheckOnStart !== false,
+    automated: SMOKE || SCREENSHOT,
+    checked: startupUpdateChecked
+  })) {
+    startupUpdateChecked = true;
+    return;
+  }
+  startupUpdateChecked = true;
+  const timer = setTimeout(() => {
+    checkForUpdate(app.getVersion()).then((result) => {
+      const payload = startupUpdatePayload(result);
+      if (!payload) return;
+      send('app:update-available', payload);
+    }).catch(() => {});
+  }, 5000);
+  if (timer && timer.unref) timer.unref();
+}
+
 function registerIpc() {
   ipcMain.handle('app:info', () => ({
     version: app.getVersion(),
@@ -13413,7 +13536,12 @@ function registerIpc() {
     chrome: process.versions.chrome,
     node: process.versions.node,
     hotkey: config.get().hotkey,
-    clickThroughHotkey: config.get().clickThroughHotkey
+    clickThroughHotkey: config.get().clickThroughHotkey,
+    // Automatisierte Test-/Screenshot-Läufe (kein „Was ist neu?“-Modal,
+    // kein Update-Abruf beim Start).
+    smoke: SMOKE,
+    screenshot: SCREENSHOT,
+    automation: SMOKE || SCREENSHOT
   }));
   ipcMain.handle('app:uiLanguage', () => ((config.get().appearance && config.get().appearance.uiLanguage) === 'en' ? 'en' : 'de'));
 
@@ -13473,6 +13601,9 @@ function registerIpc() {
           config.set({ overlay: { width: saved.width, height: saved.height, anchor: saved.anchor } });
         }
       }
+    }
+    if (overlayAutoHidden && next.overlay && next.overlay.hideOnForeignFocus !== true) {
+      try { restoreAutoHiddenOverlay('option-aus'); } catch (error) { /* egal */ }
     }
     if (patch && patch.overlay && mode === 'overlay' && overlayVisible && win && !win.isDestroyed()) {
       const applied = config.get().overlay;
@@ -14238,6 +14369,8 @@ function registerIpc() {
   });
   ipcMain.handle('notify:message', (event, payload) => {
     try {
+      // Smoke-/Screenshot-Läufe lösen keinen echten Windows-Toast aus.
+      if (SMOKE || SCREENSHOT) return { ok: true, skipped: true };
       const title = String((payload && payload.title) || APP_NAME).slice(0, 80);
       const body = String((payload && payload.body) || '').slice(0, 240);
       if (body) showSystemNotification(title, body);
@@ -15403,6 +15536,7 @@ app.whenReady().then(() => {
   configureSession();
   registerIpc();
   createWindow();
+  maybeCheckUpdateOnStartup();
   watchDisplayChanges();
   startSecurityAutoLock();
   if (!SMOKE) {

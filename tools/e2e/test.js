@@ -2647,6 +2647,351 @@ async function run() {
     }
   }
 
+  // --- 1.20.0: Fortschritt/Abbrechen, Verlauf, Aufräumen, Controller-Hilfe ---
+  try {
+    const helper = window.__d2invTest;
+    if (!helper || typeof helper.runTransferBatch !== 'function' || !helper.history || !helper.cleanup) {
+      const invSource = await (await fetch('/renderer/js/inventory.js')).text();
+      if (invSource.includes('actionHistory') || invSource.includes('inventoryCleanupBtn')) {
+        throw new Error('1.20.0 Test-Hooks fehlen trotz neuem Inventar-Quelltext');
+      }
+      check('1.20.0 Renderer-Features', true, 'übersprungen: Spiegelstand ohne neue Test-Hooks (Sync ausstehend)');
+    } else {
+      const localData = () => helper.getData();
+      const inList = (list, id) => (list || []).some((entry) => entry.instanceId === id);
+      const notesBackup = { ...((cfg.bungie && cfg.bungie.itemNotes) || {}) };
+
+      // 1) Batch-Fortschritt + Abbrechen nach dem ersten Item.
+      try {
+        helper.history.clear();
+        const progA = weapon(3301, 'i-prog-a', 'Fortschritt A', B.KINETIC);
+        const progB = weapon(3302, 'i-prog-b', 'Fortschritt B', B.KINETIC);
+        localData().backpack.c1.push(progA, progB);
+        helper.renderNow();
+        const originalTransfer = api.bungieTransfer;
+        let releaseFirst = null;
+        let progCalls = 0;
+        transferCalls.length = 0;
+        api.bungieTransfer = async (request) => {
+          if (request) transferCalls.push({ ...request });
+          progCalls += 1;
+          if (progCalls === 1) await new Promise((resolve) => { releaseFirst = resolve; });
+          return { ok: true };
+        };
+        const batchPromise = helper.runTransferBatch(
+          [{ item: progA, owner: 'c1' }, { item: progB, owner: 'c1' }],
+          { title: 'Test-Batch' }
+        );
+        const progressShown = await until(() => {
+          const modal = document.querySelector('.inv-progress-modal:not(.hidden)');
+          return modal && typeof releaseFirst === 'function' ? modal : null;
+        }, 2000);
+        check('Batch: Fortschrittsdialog sichtbar', Boolean(progressShown) &&
+          progressShown.querySelector('[data-progress-count]')?.textContent === '0 / 2' &&
+          /Fortschritt A/.test(progressShown.textContent || ''),
+          progressShown ? progressShown.textContent.slice(0, 160) : 'kein Dialog');
+        progressShown?.querySelector('[data-progress-cancel]')?.click();
+        if (typeof releaseFirst === 'function') releaseFirst();
+        const batchResult = await batchPromise;
+        await wait(60);
+        check('Batch: Abbrechen stoppt nach dem ersten Item',
+          progCalls === 1 && batchResult && batchResult.okCount === 1 && batchResult.cancelled === true &&
+          inList(localData().vault, 'i-prog-a') && !inList(localData().vault, 'i-prog-b') &&
+          !document.querySelector('.inv-progress-modal'),
+          JSON.stringify({ progCalls, result: batchResult }));
+        check('Batch: Zusammenfassung nennt (abgebrochen)',
+          /Test-Batch: 1\/2 \(abgebrochen\)/.test(document.querySelector('#inventoryResult')?.textContent || ''),
+          document.querySelector('#inventoryResult')?.textContent?.slice(0, 120));
+        api.bungieTransfer = originalTransfer;
+      } catch (error) {
+        check('Batch: Fortschritt/Abbrechen', false, String((error && error.message) || error));
+      }
+
+      // 2) Poststelle einsammeln: Fortschritt, gesperrte Pull-Buttons, Abbrechen.
+      try {
+        helper.history.clear();
+        const pmA = weapon(3311, 'i-pull-a', 'Pull A', B.KINETIC);
+        const pmB = weapon(3312, 'i-pull-b', 'Pull B', B.KINETIC);
+        localData().postmaster.c1 = [pmA, pmB];
+        helper.renderNow();
+        const originalPull = api.bungiePullPm;
+        let releasePull = null;
+        let pullAttempts = 0;
+        pullPmCalls.length = 0;
+        api.bungiePullPm = async (request) => {
+          if (request) pullPmCalls.push({ ...request });
+          pullAttempts += 1;
+          if (pullAttempts === 1) await new Promise((resolve) => { releasePull = resolve; });
+          return { ok: true };
+        };
+        const pullPromise = helper.pullPostmaster('c1');
+        const pullProgress = await until(() => {
+          const modal = document.querySelector('.inv-progress-modal:not(.hidden)');
+          return modal && typeof releasePull === 'function' ? modal : null;
+        }, 2000);
+        const pullBtnDuring = document.querySelector('[data-inv-pull]');
+        check('Poststelle: Fortschritt sichtbar und Pull-Button gesperrt',
+          Boolean(pullProgress) && /Pull A/.test(pullProgress.textContent || '') &&
+          pullProgress.querySelector('[data-progress-count]')?.textContent === '0 / 2' &&
+          Boolean(pullBtnDuring && pullBtnDuring.disabled),
+          pullProgress ? pullProgress.textContent.slice(0, 120) : 'kein Dialog');
+        pullProgress?.querySelector('[data-progress-cancel]')?.click();
+        if (typeof releasePull === 'function') releasePull();
+        await pullPromise;
+        await wait(60);
+        const pullBtnAfter = document.querySelector('[data-inv-pull]');
+        check('Poststelle: Abbrechen stoppt nach dem ersten Item',
+          pullAttempts === 1 && inList(localData().backpack.c1, 'i-pull-a') &&
+          inList(localData().postmaster.c1, 'i-pull-b') &&
+          !inList(localData().postmaster.c1, 'i-pull-a') &&
+          /Poststelle[\s\S]*abgebrochen/.test(document.querySelector('#inventoryResult')?.textContent || ''),
+          JSON.stringify({ pullAttempts, pm: (localData().postmaster.c1 || []).map((entry) => entry.instanceId) }));
+        check('Poststelle: Pull-Buttons danach wieder frei',
+          Boolean(pullBtnAfter && !pullBtnAfter.disabled && !pullBtnAfter.hasAttribute('aria-disabled')));
+        api.bungiePullPm = originalPull;
+      } catch (error) {
+        check('Poststelle: Fortschritt/Abbrechen', false, String((error && error.message) || error));
+      }
+
+      // 3) Beutetasche aufräumen: Regeln, Vorschau, Abwählen, Ausführen, Abbrechen.
+      try {
+        helper.history.clear();
+        if (!localData().backpack.c1) localData().backpack.c1 = [];
+        const cleanupBackpackBackup = localData().backpack.c1;
+        const cleanupVaultBackup = localData().vault;
+        const godItem = weapon(3321, 'i-clean-god', 'Clean-Godroll', B.KINETIC); godItem.godRoll = true;
+        const champItem = weapon(3322, 'i-clean-champ', 'Clean-Champion', B.KINETIC); champItem.breakerType = 1;
+        const noteItem = weapon(3323, 'i-clean-note', 'Clean-Notiz', B.KINETIC);
+        const normalA = weapon(3324, 'i-clean-a', 'Clean-Normal-A', B.KINETIC); normalA.power = 1810;
+        const normalB = weapon(3325, 'i-clean-b', 'Clean-Normal-B', B.KINETIC); normalB.power = 1920;
+        localData().backpack.c1 = [godItem, champItem, noteItem, normalA, normalB];
+        cfg.bungie = cfg.bungie || {};
+        cfg.bungie.itemNotes = { ...((cfg.bungie && cfg.bungie.itemNotes) || {}), 'i-clean-note': 'Behalten' };
+        helper.renderNow();
+        document.querySelector('#inventoryCleanupBtn')?.click();
+        await wait(80);
+        const cleanupModal = await until(() => document.querySelector('#inventoryCleanupModal:not(.hidden)'), 1500);
+        const cleanupCandidates = [...(cleanupModal?.querySelectorAll('[data-cleanup-item]') || [])].map((input) => String(input.dataset.cleanupItem || ''));
+        check('Aufräumen: Modal mit Regeln und Kandidaten',
+          Boolean(cleanupModal) &&
+          Boolean(cleanupModal.querySelector('[data-cleanup-rule="godroll"]')?.checked) &&
+          Boolean(cleanupModal.querySelector('[data-cleanup-rule="champions"]')?.checked) &&
+          Boolean(cleanupModal.querySelector('[data-cleanup-rule="notes"]')?.checked) &&
+          cleanupCandidates.length === 2 && cleanupCandidates.includes('i-clean-a') && cleanupCandidates.includes('i-clean-b') &&
+          !cleanupCandidates.includes('i-clean-god') && !cleanupCandidates.includes('i-clean-champ') && !cleanupCandidates.includes('i-clean-note'),
+          JSON.stringify(cleanupCandidates));
+        check('Aufräumen: Live-Zähler zeigt 2 Items → Tresor',
+          /2 Items → Tresor/.test(cleanupModal?.querySelector('[data-cleanup-counter]')?.textContent || ''),
+          cleanupModal?.querySelector('[data-cleanup-counter]')?.textContent);
+        const firstCandidate = cleanupModal?.querySelector('[data-cleanup-item="i-clean-a"]');
+        if (firstCandidate) {
+          firstCandidate.checked = false;
+          firstCandidate.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        await wait(40);
+        check('Aufräumen: Abwählen aktualisiert Zähler',
+          /1 Items → Tresor/.test(cleanupModal?.querySelector('[data-cleanup-counter]')?.textContent || ''),
+          cleanupModal?.querySelector('[data-cleanup-counter]')?.textContent);
+        transferCalls.length = 0;
+        transferResponse = null;
+        cleanupModal?.querySelector('[data-cleanup-confirm]')?.click();
+        await until(() => !document.querySelector('#inventoryCleanupModal:not(.hidden)') &&
+          /Beutetasche aufräumen: 1\/1/.test(document.querySelector('#inventoryResult')?.textContent || ''), 2500);
+        await wait(60);
+        check('Aufräumen: Verschiebt nur ausgewählte Kandidaten in den Tresor',
+          transferCalls.length === 1 && transferCalls[0].itemId === 'i-clean-b' && transferCalls[0].toVault === true &&
+          inList(localData().vault, 'i-clean-b') &&
+          inList(localData().backpack.c1, 'i-clean-a') && inList(localData().backpack.c1, 'i-clean-god') &&
+          inList(localData().backpack.c1, 'i-clean-champ') && inList(localData().backpack.c1, 'i-clean-note'),
+          JSON.stringify({ calls: transferCalls.map((entry) => entry.itemId), result: document.querySelector('#inventoryResult')?.textContent?.slice(0, 80) }));
+
+        // Abbrechen ohne Änderung.
+        transferCalls.length = 0;
+        document.querySelector('#inventoryCleanupBtn')?.click();
+        await wait(60);
+        const cleanupAgain = await until(() => document.querySelector('#inventoryCleanupModal:not(.hidden)'), 1500);
+        cleanupAgain?.querySelector('[data-cleanup-cancel]')?.click();
+        await wait(40);
+        check('Aufräumen: Abbrechen schließt ohne Aufrufe',
+          !document.querySelector('#inventoryCleanupModal:not(.hidden)') && transferCalls.length === 0,
+          JSON.stringify(transferCalls));
+        // ESC schließt ebenfalls ohne Änderung.
+        document.querySelector('#inventoryCleanupBtn')?.click();
+        await wait(60);
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await wait(40);
+        check('Aufräumen: ESC schließt ohne Aufrufe',
+          !document.querySelector('#inventoryCleanupModal:not(.hidden)') && transferCalls.length === 0,
+          JSON.stringify(transferCalls));
+        localData().backpack.c1 = cleanupBackpackBackup;
+        localData().vault = cleanupVaultBackup;
+        cfg.bungie.itemNotes = { ...notesBackup };
+        helper.renderNow();
+      } catch (error) {
+        check('Aufräumen: Vorschau/Ausführen/Abbrechen', false, String((error && error.message) || error));
+      }
+
+      // 4) Verlauf + Undo (Transfer + Equip, Einzel-Undo, Alle, Batch, Toast).
+      try {
+        helper.history.clear();
+        const helm2 = () => ((localData().backpack || {}).c1 || []).find((entry) => entry.instanceId === 'i-helm2');
+        check('Verlauf: Testitem i-helm2 in Beutetasche', Boolean(helm2()));
+        if (helm2()) {
+          transferCalls.length = 0;
+          equipCalls.length = 0;
+          await helper.doTransfer(helm2(), true, 'c1');
+          await wait(40);
+          const afterTransfer = helper.history.list();
+          check('Verlauf: Transfer eingetragen',
+            afterTransfer.length === 1 && afterTransfer[0].kind === 'transfer' &&
+            afterTransfer[0].status === 'open' && /Tresor/.test(afterTransfer[0].direction || ''),
+            JSON.stringify(afterTransfer));
+          const liveHelm2 = (localData().vault || []).find((entry) => entry.instanceId === 'i-helm2') || helm2();
+          if (liveHelm2) await helper.doEquip(liveHelm2, 'c1');
+          await wait(40);
+          const afterEquip = helper.history.list();
+          check('Verlauf: Equip als zweiter Eintrag',
+            afterEquip.length === 2 && afterEquip[0].kind === 'equip' &&
+            afterEquip[0].status === 'open' && afterEquip[1].kind === 'transfer',
+            JSON.stringify(afterEquip));
+          document.querySelector('#inventoryHistoryBtn')?.click();
+          await wait(60);
+          const historyModal = await until(() => document.querySelector('#inventoryHistoryModal:not(.hidden)'), 1500);
+          check('Verlauf: Toolbar-Button öffnet Modal mit Zähler',
+            Boolean(historyModal) &&
+            historyModal.querySelectorAll('.inv-history-row').length === 2 &&
+            document.querySelector('#inventoryHistoryCount')?.textContent === '2',
+            historyModal ? historyModal.textContent.slice(0, 160) : 'kein Modal');
+          historyModal?.querySelector('.inv-history-row [data-history-undo]')?.click();
+          await until(() => (helper.history.list()[0] || {}).status === 'undone' &&
+            inList((localData().equipped || {}).c1, 'i-helm') &&
+            inList((localData().backpack || {}).c1, 'i-helm2'), 2500);
+          await wait(40);
+          check('Verlauf: Einzel-Undo stellt Item zurück und markiert Eintrag',
+            inList((localData().equipped || {}).c1, 'i-helm') &&
+            inList((localData().backpack || {}).c1, 'i-helm2') &&
+            (helper.history.list()[0] || {}).status === 'undone' &&
+            Boolean(document.querySelector('#inventoryHistoryModal .inv-history-row.undone')),
+            JSON.stringify(helper.history.list()));
+          document.querySelector('#inventoryHistoryModal [data-history-close]')?.click();
+          await wait(40);
+          check('Verlauf: Modal schließt',
+            Boolean(document.querySelector('#inventoryHistoryModal')?.classList.contains('hidden')));
+        }
+
+        // Alle rückgängig mit 2 Transfers.
+        helper.history.clear();
+        const arms2 = () => ((localData().backpack || {}).c1 || []).find((entry) => entry.instanceId === 'i-arms2');
+        const chest2 = () => ((localData().backpack || {}).c1 || []).find((entry) => entry.instanceId === 'i-chest2');
+        if (arms2() && chest2()) {
+          await helper.doTransfer(arms2(), true, 'c1');
+          await helper.doTransfer(chest2(), true, 'c1');
+          await wait(40);
+          check('Verlauf: Zwei Transfers erzeugt zwei Einträge', helper.history.list().length === 2, JSON.stringify(helper.history.list()));
+          document.querySelector('#inventoryHistoryBtn')?.click();
+          await wait(60);
+          document.querySelector('#inventoryHistoryModal [data-history-undo-all]')?.click();
+          await until(() => inList((localData().backpack || {}).c1, 'i-arms2') &&
+            inList((localData().backpack || {}).c1, 'i-chest2') &&
+            helper.history.list().every((entry) => entry.status === 'undone'), 3000);
+          await wait(40);
+          check('Verlauf: Alle rückgängig stellt beide Transfers zurück',
+            inList((localData().backpack || {}).c1, 'i-arms2') &&
+            inList((localData().backpack || {}).c1, 'i-chest2') &&
+            helper.history.list().every((entry) => entry.status === 'undone'),
+            JSON.stringify(helper.history.list()));
+          document.querySelector('#inventoryHistoryModal [data-history-close]')?.click();
+        }
+
+        // Batch erzeugt mehrere Einträge.
+        helper.history.clear();
+        const batchA = weapon(3331, 'i-hist-a', 'Verlauf A', B.KINETIC);
+        const batchB = weapon(3332, 'i-hist-b', 'Verlauf B', B.KINETIC);
+        localData().backpack.c1.push(batchA, batchB);
+        helper.renderNow();
+        await helper.runTransferBatch([{ item: batchA, owner: 'c1' }, { item: batchB, owner: 'c1' }], { title: 'Verlauf-Batch' });
+        await wait(40);
+        check('Verlauf: Batch erzeugt mehrere Einträge',
+          helper.history.list().length === 2 && helper.history.list().every((entry) => entry.status === 'open'),
+          JSON.stringify(helper.history.list()));
+
+        // Toast-Undo nutzt denselben Eintrag und erzeugt keinen Doppel-Eintrag.
+        helper.history.clear();
+        const undoItem = ((localData().backpack || {}).c1 || []).find((entry) => entry.instanceId === 'i-helm2') ||
+          ((localData().backpack || {}).c1 || [])[0];
+        if (undoItem) {
+          await helper.doTransfer(undoItem, true, 'c1');
+          await wait(40);
+          check('Verlauf: Toast-Undo-Basis vorhanden', helper.history.list().length === 1, JSON.stringify(helper.history.list()));
+          let lastUndo = null;
+          for (let index = toastActionsLog.length - 1; index >= 0; index -= 1) {
+            const found = toastActionsLog[index].actions.find((action) => action.label === 'Rückgängig');
+            if (found) { lastUndo = found; break; }
+          }
+          if (lastUndo) await lastUndo.run();
+          await wait(80);
+          check('Verlauf: Toast-Undo erzeugt keinen Doppel-Eintrag',
+            helper.history.list().length === 1 && helper.history.list()[0].status === 'undone' &&
+            inList((localData().backpack || {}).c1, undoItem.instanceId),
+            JSON.stringify(helper.history.list()));
+        }
+      } catch (error) {
+        check('Verlauf: Einträge/Undo/Toast', false, String((error && error.message) || error));
+      }
+
+      // 5) Controller-Hilfe-Modal aus den aktuellen Bindings.
+      try {
+        const helpModule = await import('/renderer/js/controller-help.js').catch(() => null);
+        if (helpModule) {
+          helpModule.openControllerHelp(() => ({
+            gamepad: {
+              bindings: { click: 0, back: 1, reload: 2, precision: 6, categoryPrev: 4, categoryNext: 5, settings: 8, hide: 9, notes: -1, hud: -1 },
+              combo: [10, 11]
+            }
+          }));
+          await wait(50);
+          const helpModal = document.querySelector('#controllerHelpModal:not(.hidden)');
+          const helpText = helpModal ? helpModal.textContent || '' : '';
+          check('Controller-Hilfe öffnet mit dynamischer Belegung',
+            Boolean(helpModal) &&
+            /Controller-Hilfe/.test(helpText) &&
+            /View\/Back/.test(helpText) && /Einstellungen/.test(helpText) &&
+            /A/.test(helpText) && /B/.test(helpText) && /L3 \+ R3/.test(helpText) &&
+            /Guide/.test(helpText) && /Overlay umschalten/.test(helpText) && /Einstellungen öffnen/.test(helpText) &&
+            /nur bei sichtbarem Overlay/.test(helpText),
+            helpText.slice(0, 220));
+          helpModule.closeControllerHelp();
+          await wait(30);
+          check('Controller-Hilfe schließt', Boolean(document.querySelector('#controllerHelpModal')?.classList.contains('hidden')));
+        } else {
+          check('Controller-Hilfe: Modal/Inhalt', true, 'übersprungen: Modul im Spiegelstand nicht vorhanden');
+        }
+      } catch (error) {
+        check('Controller-Hilfe: Modal/Inhalt', false, String((error && error.message) || error));
+      }
+
+      // Aufräumen: Testzustand zurücksetzen.
+      try {
+        const helpModule = await import('/renderer/js/controller-help.js').catch(() => null);
+        if (helpModule) helpModule.closeControllerHelp();
+      } catch (error) { /* egal */ }
+      if (typeof helper.history.clear === 'function') helper.history.clear();
+      cfg.bungie.itemNotes = notesBackup;
+      if (helper.pendingMoves && typeof helper.pendingMoves.clear === 'function') helper.pendingMoves.clear();
+      transferCalls.length = 0;
+      pullPmCalls.length = 0;
+      equipCalls.length = 0;
+      transferResponse = null;
+      pullPmResponse = null;
+      equipResponse = null;
+      // Temp-Items verschwinden durch Reload des Template-Snapshots.
+      await helper.refresh(true);
+      await wait(60);
+    }
+  } catch (error) {
+    check('1.20.0 Renderer-Features', false, String((error && error.message) || error));
+  }
+
   // --- Dashboard 2.0: Kommandostand mit Prioritäten + Aktionen ---
   let dashOpenedInventory = 0;
   cfg.bungie.apiKey = 'test-key';

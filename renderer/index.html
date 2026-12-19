@@ -68,6 +68,7 @@
       <button id="overlaySettingsBtn" class="icon-btn" data-icon="settings" title="Einstellungen" aria-label="Einstellungen"></button>
       <button id="overlayMoreBtn" class="overlay-action" title="Weitere Overlay-Elemente ein-/ausblenden" aria-expanded="false">Mehr</button>
       <button id="overlayHudEditBtn" class="icon-btn" title="HUD-Layout bearbeiten" aria-label="HUD-Layout bearbeiten" aria-expanded="false">▦</button>
+      <button id="overlayControllerHelpBtn" class="icon-btn" title="Controller-Hilfe" aria-label="Controller-Hilfe">?</button>
       <button id="overlayHideBtn" class="overlay-action" data-icon="eye" title="Overlay ausblenden">
         <span>Ausblenden</span>
       </button>
@@ -391,6 +392,8 @@
             <button id="inventoryChampionAudit" class="btn ghost small" title="Waffen ohne erkannten Champion-Brecher prüfen und korrigieren">Champions</button>
             <button id="inventoryWishlistRefresh" class="btn ghost small" data-icon="reload" title="Wunschlisten-Cache verwerfen und neu laden">Wunschliste</button>
             <button id="inventoryDuplicatesBtn" class="btn ghost small" title="Identische Items (gleicher Hash) aus Beutetaschen in den Tresor">Duplikate → Tresor</button>
+            <button id="inventoryCleanupBtn" class="btn ghost small" title="Beutetasche aufräumen: geschützte Items behalten, Rest in den Tresor">Aufräumen</button>
+            <button id="inventoryHistoryBtn" class="btn ghost small" title="Aktionsverlauf mit Rückgängig">Verlauf <span id="inventoryHistoryCount">0</span></button>
             <button id="inventoryRefresh" class="btn ghost small" data-icon="reload">Aktualisieren</button>
             <button id="inventoryCloseBtn" class="icon-btn" data-icon="close" aria-label="Schließen"></button>
           </div>
@@ -700,6 +703,20 @@
             <div class="field">
               <label class="check-row"><input id="overlayFullscreen" type="checkbox"><span>Overlay im Vollbild (bedeckt die Taskleiste)</span></label>
               <span class="field-hint">Gilt beim nächsten Öffnen des Overlays.</span>
+            </div>
+            <div class="field">
+              <label class="check-row"><input id="overlayHideOnForeignFocus" type="checkbox"><span>Overlay ausblenden, wenn ein anderes Programm im Vordergrund ist</span></label>
+              <span class="field-hint">Kehrt zurück, sobald Destiny 2 wieder aktiv ist.</span>
+            </div>
+            <div class="field">
+              <label for="inventoryAutoRefresh">Automatisch aktualisieren</label>
+              <select id="inventoryAutoRefresh" class="control">
+                <option value="0">Aus</option>
+                <option value="60">60 Sekunden</option>
+                <option value="120">120 Sekunden</option>
+                <option value="300">300 Sekunden</option>
+              </select>
+              <span class="field-hint">Gleicht Profil und Inventar im Overlay leise ab (nur bei sichtbarem Overlay oder laufendem Spiel).</span>
             </div>
             <div class="field">
               <label>Kalibrierung</label>
@@ -1863,7 +1880,9 @@
             <div class="field-actions-row">
               <button id="checkUpdateBtn" type="button" class="btn ghost small">Nach Updates suchen</button>
               <button id="openReleaseBtn" type="button" class="btn ghost small" hidden>Release öffnen</button>
+              <button id="whatsNewUpdateBtn" type="button" class="btn ghost small" hidden>Was ist neu?</button>
             </div>
+            <label class="check-row"><input id="updateCheckOnStart" type="checkbox"><span>Beim Start nach Updates suchen</span></label>
             <p class="small-note" id="updateStatusText">Noch nicht geprüft.</p>
             <p class="small-note">Keine automatische Installation – der Download läuft nur über die Release-Seite.</p>
 

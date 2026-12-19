@@ -24,6 +24,7 @@ const api = {
   restartElevated: () => ipcRenderer.invoke('app:restartElevated'),
   onElevationHint: (callback) => subscribe('app:elevation-hint', callback),
   checkUpdate: () => ipcRenderer.invoke('app:checkUpdate'),
+  onUpdateAvailable: (callback) => subscribe('app:update-available', callback),
   getDisplays: () => ipcRenderer.invoke('displays:list'),
   openConfigFolder: () => ipcRenderer.invoke('config:openFolder'),
   openCrashLogFolder: () => ipcRenderer.invoke('app:openCrashLog'),

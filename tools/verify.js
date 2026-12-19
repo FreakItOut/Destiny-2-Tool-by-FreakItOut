@@ -56,6 +56,7 @@ const ALL = [
   { node: 'tools/icon-assets-test.js', label: 'Icon-Assets', timeout: 120000 },
   { node: 'tools/bungie-errors-test.js', label: 'Bungie-Fehler', timeout: 120000 },
   { node: 'tools/update-check-test.js', label: 'Update-Check', timeout: 120000 },
+  { node: 'tools/release-prepare-test.js', label: 'Release-Prepare', timeout: 120000 },
   { script: 'test:secrets', label: 'Secret-Redaction', timeout: 120000 },
   { script: 'test:ipc-validation', label: 'IPC-Validierung', timeout: 120000 },
   { script: 'test:xur', label: 'Xûr-Fenster', timeout: 120000 },

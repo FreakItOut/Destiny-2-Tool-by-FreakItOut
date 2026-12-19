@@ -2,6 +2,7 @@ import { BUTTONS } from './controller.js';
 import { qs, qsa, escapeHtml, formatAccelerator, toast, modalOpen, modalClose, clamp, debounce } from './ui.js';
 import { BINDING_ACTIONS } from './settings-bindings.js';
 import { icon } from './icons.js';
+import { openChangelog } from './changelog.js';
 
 export { BINDING_ACTIONS };
 
@@ -100,6 +101,23 @@ export function initSettings({
   const hotkeyInput = qs('#hotkeyInput');
   const clickThroughInput = qs('#clickThroughHotkeyInput');
   const comboInput = qs('#gamepadCombo');
+
+  // Update-Anzeige in „Über / Updates“ (manueller Check oder Start-Check).
+  let lastReleaseUrl = '';
+  function syncUpdateUi(result) {
+    if (!result) return;
+    const available = result.ok !== false && result.updateAvailable === true && Boolean(result.latest);
+    lastReleaseUrl = available ? String(result.url || '') : '';
+    const openBtn = qs('#openReleaseBtn');
+    if (openBtn) openBtn.hidden = !(available && /^https:\/\//i.test(lastReleaseUrl));
+    const whatsNewBtn = qs('#whatsNewUpdateBtn');
+    if (whatsNewBtn) whatsNewBtn.hidden = !available;
+    const statusEl = qs('#updateStatusText');
+    if (!statusEl) return;
+    if (result.ok === false) statusEl.textContent = result.error || 'Update-Prüfung fehlgeschlagen.';
+    else if (available) statusEl.textContent = `Version ${result.latest} verfügbar`;
+    else statusEl.textContent = `Alles aktuell (${result.current || ''})`;
+  }
   // Schnellmenü-Belegung (Richtung → Aktion) aufbauen.
   function buildQuickMenuConfig() {
     const host = qs('#quickMenuConfig');
@@ -816,6 +834,15 @@ export function initSettings({
     qs('#overlayHeight').value = config.overlay.height;
     const overlayFullscreenInput = qs('#overlayFullscreen');
     if (overlayFullscreenInput) overlayFullscreenInput.checked = config.overlay.fullscreen === true;
+    const hideOnForeignInput = qs('#overlayHideOnForeignFocus');
+    if (hideOnForeignInput) hideOnForeignInput.checked = config.overlay.hideOnForeignFocus === true;
+    const invAutoRefreshSelect = qs('#inventoryAutoRefresh');
+    if (invAutoRefreshSelect) invAutoRefreshSelect.value = String(Math.round(Number(config.inventory && config.inventory.autoRefreshSeconds) || 0));
+    const updateOnStartInput = qs('#updateCheckOnStart');
+    if (updateOnStartInput) updateOnStartInput.checked = !config.behavior || config.behavior.updateCheckOnStart !== false;
+    if (window.__d2UpdateInfo && window.__d2UpdateInfo.latest) {
+      syncUpdateUi({ ...window.__d2UpdateInfo, ok: true, updateAvailable: true });
+    }
     qs('#overlayScale').value = Math.round((Number(config.overlay.scale) || 1) * 100);
     qs('#overlayAnchor').value = config.overlay.anchor;
     qs('#overlayMonitor').value = String(config.overlay.monitor);
@@ -1344,6 +1371,12 @@ export function initSettings({
   qs('#overlayFullscreen')?.addEventListener('change', (event) => {
     setConfig({ overlay: { fullscreen: event.target.checked === true } });
   });
+  qs('#overlayHideOnForeignFocus')?.addEventListener('change', (event) => {
+    setConfig({ overlay: { hideOnForeignFocus: event.target.checked === true } });
+  });
+  qs('#inventoryAutoRefresh')?.addEventListener('change', (event) => {
+    setConfig({ inventory: { autoRefreshSeconds: Math.max(0, Math.round(Number(event.target.value) || 0)) } });
+  });
   const overlayCalibration = {
     '1080p': { width: 88, height: 88, scale: 1, margin: 24 },
     '1440p': { width: 90, height: 90, scale: 1.1, margin: 28 },
@@ -1585,29 +1618,23 @@ export function initSettings({
     const result = await api.restartElevated().catch(() => null);
     if (!result || !result.ok) toast((result && result.error) || 'Neustart als Administrator abgebrochen.', 'error', 3400);
   });
-  // Manuelle Update-Prüfung (kein Auto-Update/-Download).
-  let lastReleaseUrl = '';
+  // Update-Prüfung (kein Auto-Update/-Download).
   qs('#checkUpdateBtn')?.addEventListener('click', async () => {
     const statusEl = qs('#updateStatusText');
     const btn = qs('#checkUpdateBtn');
-    const openBtn = qs('#openReleaseBtn');
     if (btn) btn.disabled = true;
     if (statusEl) statusEl.textContent = 'Prüfung läuft …';
     const result = await api.checkUpdate().catch(() => null);
     if (btn) btn.disabled = false;
     if (!result || !result.ok) {
-      lastReleaseUrl = '';
-      if (openBtn) openBtn.hidden = true;
-      if (statusEl) statusEl.textContent = (result && result.error) || 'Update-Prüfung fehlgeschlagen.';
+      window.__d2UpdateInfo = null;
+      syncUpdateUi(result || { ok: false, error: 'Update-Prüfung fehlgeschlagen.' });
       return;
     }
-    lastReleaseUrl = String(result.url || '');
-    if (openBtn) openBtn.hidden = !result.updateAvailable || !/^https:\/\//i.test(lastReleaseUrl);
-    if (statusEl) {
-      statusEl.textContent = result.updateAvailable
-        ? `Version ${result.latest} verfügbar`
-        : `Alles aktuell (${result.current || ''})`;
-    }
+    window.__d2UpdateInfo = result.updateAvailable
+      ? { current: result.current, latest: result.latest, url: result.url, publishedAt: result.publishedAt, updateAvailable: true }
+      : null;
+    syncUpdateUi(result);
   });
   qs('#openReleaseBtn')?.addEventListener('click', () => {
     if (!/^https:\/\//i.test(lastReleaseUrl)) {
@@ -1616,6 +1643,19 @@ export function initSettings({
     }
     api.openExternal(lastReleaseUrl).catch(() => {});
   });
+  qs('#whatsNewUpdateBtn')?.addEventListener('click', () => {
+    try { openChangelog(); } catch (error) { /* egal */ }
+  });
+  qs('#updateCheckOnStart')?.addEventListener('change', (event) => {
+    setConfig({ behavior: { updateCheckOnStart: event.target.checked === true } });
+  });
+  if (typeof api.onUpdateAvailable === 'function') {
+    api.onUpdateAvailable((payload) => {
+      if (!payload || !payload.latest) return;
+      window.__d2UpdateInfo = { ...payload, updateAvailable: true };
+      syncUpdateUi({ ...window.__d2UpdateInfo, ok: true, updateAvailable: true });
+    });
+  }
   qs('#controllerScanBtn')?.addEventListener('click', () => refreshControllerScan());
   qs('#controllerAutoBtn')?.addEventListener('click', () => setOverlayController(-1));
   qs('#controllerControllerTabBtn')?.addEventListener('click', () => setTab('controller'));

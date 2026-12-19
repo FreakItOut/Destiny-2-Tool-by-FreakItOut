@@ -6,7 +6,7 @@
 // Alle Datenfunktionen über die Bungie-API (Komponenten 100,102,200,
 // 201,205,300,304,305).
 
-import { qs, toast, escapeHtml, positionFixedTip } from './ui.js';
+import { qs, toast, escapeHtml, positionFixedTip, modalOpen, modalClose, openProgressDialog } from './ui.js';
 import { championTypes, championSource, championOverride, setChampionOverride, championGroupKey, championFrameLabel, championGroupSuggestion, CHAMPION_NAMES, CHAMPION_SHORT, CHAMPION_COLORS } from './champions.js';
 import { loadoutSearchText, pinLoadout, toggleLoadoutTag } from './loadouts/model.js';
 import { record as recordJournal, undo as journalUndo, redo as journalRedo, canUndo as journalCanUndo, canRedo as journalCanRedo } from './journal.js';
@@ -882,6 +882,40 @@ body.pad-active .inv-popup-pad-hint { display: flex; }
 .inv-apply-bar span { display: block; height: 100%; background: var(--accent, #ff4655); transition: width 0.2s; }
 .inv-apply-meta { display: flex; justify-content: space-between; gap: 8px; margin-top: 5px; color: #8b9ab0; font-size: 9.5px; }
 .inv-apply-meta [data-apply-current] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Fortschrittsdialog für Sammelaktionen (Poststelle, Batches, Queue) */
+.inv-progress-card, .inv-history-card, .inv-cleanup-card { max-width: 560px; width: min(92vw, 560px); max-height: 82vh; display: flex; flex-direction: column; gap: 10px; }
+.inv-progress-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.inv-progress-head h3 { margin: 0; font-size: 16px; color: #e8ecf2; }
+.inv-progress-count { font-variant-numeric: tabular-nums; font-weight: 700; color: var(--brand-soft, #9fb0c8); }
+.inv-progress-current { margin: 0; min-height: 18px; color: #cfd7e3; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inv-progress-track { height: 8px; border-radius: 4px; background: rgba(255,255,255,0.08); overflow: hidden; }
+.inv-progress-track > span { display: block; height: 100%; width: 0; background: var(--accent, #ff4655); transition: width 120ms linear; }
+.inv-progress-status { margin: 0; min-height: 16px; color: #f3c66a; font-size: 11px; }
+.inv-progress-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.inv-history-actions { display: flex; justify-content: flex-end; }
+.inv-history-list { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; min-height: 40px; }
+.inv-history-row { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border: 1px solid #2a3548; border-radius: 7px; background: rgba(255,255,255,0.03); }
+.inv-history-row.undone { opacity: 0.68; }
+.inv-history-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.inv-history-main strong { font-size: 12px; color: #e8ecf2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inv-history-meta { font-size: 10.5px; color: #9aa6b6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inv-history-status { font-size: 10px; padding: 2px 7px; border-radius: 999px; border: 1px solid #2a3548; color: #9aa6b6; white-space: nowrap; }
+.inv-history-status.open { color: #f3c66a; border-color: #6b5626; }
+.inv-history-status.done { color: #7bd88f; border-color: #2f5c3a; }
+.inv-history-status.undone { color: #9aa6b6; }
+.inv-history-empty, .inv-cleanup-empty { padding: 14px; text-align: center; color: #9aa6b6; font-size: 12px; }
+.inv-cleanup-controls { display: flex; flex-direction: column; gap: 8px; }
+.inv-cleanup-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: #dbe3ee; }
+.inv-cleanup-row select, .inv-cleanup-row input[type="number"] { height: 26px; background: rgba(0,0,0,0.35); border: 1px solid #2a3548; border-radius: 5px; color: #e8ecf2; padding: 0 6px; font: inherit; font-size: 11.5px; }
+.inv-cleanup-row input[type="number"] { width: 86px; }
+.inv-cleanup-list { display: flex; flex-direction: column; gap: 5px; overflow-y: auto; max-height: 38vh; }
+.inv-cleanup-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid #2a3548; border-radius: 6px; background: rgba(255,255,255,0.03); font-size: 11.5px; }
+.inv-cleanup-item-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.inv-cleanup-item-main strong { color: #e8ecf2; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inv-cleanup-item-main small { color: #9aa6b6; font-size: 10px; }
+.inv-cleanup-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 8px; }
+.inv-cleanup-counter { color: #9fb0c8; font-size: 11.5px; }
+#inventoryHistoryCount { display: inline-block; min-width: 16px; margin-left: 3px; padding: 0 4px; border-radius: 999px; background: rgba(255,255,255,0.1); font-size: 10px; text-align: center; }
 `;
 
 let styleInjected = false;
@@ -1013,6 +1047,22 @@ export function createInventory(ctx) {
   const searchInput = qs('#inventorySearch');
   const toolbar = document.querySelector('.inventory-toolbar');
   const inventoryHeadControls = document.querySelector('.inventory-head-controls');
+  function ensureHeadButton(id, labelHtml, title) {
+    if (document.getElementById(id)) return;
+    if (!inventoryHeadControls) return;
+    const button = document.createElement('button');
+    button.id = id;
+    button.type = 'button';
+    button.className = 'btn ghost small';
+    button.innerHTML = labelHtml;
+    button.title = title;
+    const anchor = document.getElementById('inventoryRefresh') || document.getElementById('inventoryCloseBtn');
+    if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(button, anchor);
+    else inventoryHeadControls.appendChild(button);
+  }
+  ensureHeadButton('inventoryDuplicatesBtn', 'Duplikate → Tresor', 'Identische Items (gleicher Hash) aus Beutetaschen in den Tresor');
+  ensureHeadButton('inventoryCleanupBtn', 'Aufräumen', 'Beutetasche aufräumen: geschützte Items behalten, Rest in den Tresor');
+  ensureHeadButton('inventoryHistoryBtn', 'Verlauf <span id="inventoryHistoryCount">0</span>', 'Aktionsverlauf mit Rückgängig');
   const inventoryStatusEl = qs('#inventoryStatus');
   const refreshBtn = qs('#inventoryRefresh');
   const closeBtn = qs('#inventoryCloseBtn');
@@ -1037,6 +1087,8 @@ export function createInventory(ctx) {
   const championAuditBtn = qs('#inventoryChampionAudit');
   const wishlistBtn = qs('#inventoryWishlistRefresh');
   const duplicatesBtn = qs('#inventoryDuplicatesBtn');
+  const cleanupBtn = qs('#inventoryCleanupBtn');
+  const historyBtn = qs('#inventoryHistoryBtn');
   const searchOnlyBtn = qs('#inventorySearchOnly');
   let searchOnly = true;
   try { searchOnly = window.localStorage.getItem('d2inv.searchOnly') !== '0'; } catch (error) { /* egal */ }
@@ -1171,6 +1223,16 @@ export function createInventory(ctx) {
   if (body && body.parentNode) body.parentNode.insertBefore(undoBar, body);
   let undoAction = null;
 
+  // Sitzungs-Verlauf für umkehrbare Inventaraktionen (neueste zuerst).
+  const actionHistory = [];
+  let actionHistorySeq = 0;
+  const ACTION_HISTORY_LIMIT = 25;
+  let historyModal = null;
+  let cleanupModal = null;
+  let activeProgressDialog = null;
+  let pullPostmasterRunning = false;
+  const bulkDelay = (ms) => (window.__D2_E2E ? 0 : ms);
+
   function setUndo(label, run, redo) {
     undoAction = { label, run };
     if (typeof redo === 'function') recordJournal(label, run, redo);
@@ -1196,6 +1258,377 @@ export function createInventory(ctx) {
       toast(error.message || String(error), 'error', 2600);
     }
   });
+
+  // ---------- Aktionsverlauf + Undo-Stack ----------
+  function historyStatusLabel(status) {
+    if (status === 'undone') return 'Rückgängig gemacht';
+    if (status === 'done') return 'Erledigt';
+    return 'Offen';
+  }
+
+  function updateHistoryUi() {
+    const count = document.getElementById('inventoryHistoryCount');
+    if (count) count.textContent = String(actionHistory.length);
+    const button = qs('#inventoryHistoryBtn');
+    if (button) {
+      const open = actionHistory.filter((entry) => entry.status === 'open').length;
+      button.title = open ? `Aktionsverlauf (${open} offen)` : 'Aktionsverlauf mit Rückgängig';
+    }
+    if (historyModal && !historyModal.classList.contains('hidden')) renderHistoryModalList();
+  }
+
+  function recordHistory(entry) {
+    if (!entry || !entry.item || !entry.item.instanceId) return null;
+    const item = entry.item;
+    const record = {
+      id: `h-${Date.now().toString(36)}-${++actionHistorySeq}`,
+      at: Date.now(),
+      kind: entry.kind || 'transfer',
+      item,
+      itemName: item.name || 'Item',
+      direction: entry.direction || '',
+      target: entry.target || '',
+      characterId: entry.characterId || '',
+      character: entry.character || characterLabel(entry.characterId) || '',
+      status: 'open',
+      undo: entry.undo
+    };
+    actionHistory.unshift(record);
+    while (actionHistory.length > ACTION_HISTORY_LIMIT) actionHistory.pop();
+    updateHistoryUi();
+    return record;
+  }
+
+  async function undoHistoryEntry(entry, options = {}) {
+    if (!entry || entry.status !== 'open' || typeof entry.undo !== 'function') return false;
+    const lastTask = entry._undoTask;
+    if (lastTask) return lastTask;
+    const task = (async () => {
+      let ok = false;
+      try {
+        ok = Boolean(await entry.undo());
+      } catch (error) {
+        ok = false;
+      }
+      if (ok) {
+        entry.status = 'undone';
+        entry.undoneAt = Date.now();
+        updateHistoryUi();
+      } else if (!options || options.silentError !== true) {
+        toast('Rückgängig fehlgeschlagen.', 'error', 3200);
+      }
+      entry._undoTask = null;
+      return ok;
+    })();
+    entry._undoTask = task;
+    return task;
+  }
+
+  async function undoAllHistory() {
+    const openEntries = actionHistory.filter((entry) => entry.status === 'open');
+    if (!openEntries.length) {
+      toast('Keine offenen Aktionen zum Rückgängigmachen.', 'info', 2200);
+      return false;
+    }
+    // In umgekehrter Reihenfolge: zuletzt ausgeführte Aktion zuerst.
+    for (const entry of openEntries) {
+      const ok = await undoHistoryEntry(entry);
+      if (!ok) {
+        renderHistoryModalList();
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function renderHistoryModalList() {
+    if (!historyModal) return;
+    const list = historyModal.querySelector('[data-history-list]');
+    const undoAllBtn = historyModal.querySelector('[data-history-undo-all]');
+    const openCount = actionHistory.filter((entry) => entry.status === 'open').length;
+    if (undoAllBtn) undoAllBtn.disabled = openCount === 0;
+    if (!list) return;
+    if (!actionHistory.length) {
+      list.innerHTML = '<div class="inv-history-empty">Noch keine Aktionen im Verlauf.</div>';
+      return;
+    }
+    list.innerHTML = actionHistory.map((entry) => {
+      const time = new Date(entry.at).toLocaleTimeString(window.i18n ? window.i18n.locale() : 'de-DE', { hour: '2-digit', minute: '2-digit' });
+      const meta = [time, entry.direction, entry.character].filter(Boolean).join(' · ');
+      return `<div class="inv-history-row ${esc(entry.status)}" data-history-id="${esc(entry.id)}">
+        <div class="inv-history-main">
+          <strong>${esc(entry.itemName)}</strong>
+          <span class="inv-history-meta">${esc(meta)}</span>
+        </div>
+        <span class="inv-history-status ${esc(entry.status)}">${esc(historyStatusLabel(entry.status))}</span>
+        ${entry.status === 'open' ? `<button type="button" class="btn ghost small" data-history-undo="${esc(entry.id)}">Rückgängig</button>` : ''}
+      </div>`;
+    }).join('');
+  }
+
+  function ensureHistoryModal() {
+    if (historyModal && historyModal.isConnected) return historyModal;
+    historyModal = document.createElement('div');
+    historyModal.id = 'inventoryHistoryModal';
+    historyModal.className = 'modal inv-history-modal hidden';
+    historyModal.setAttribute('role', 'dialog');
+    historyModal.setAttribute('aria-modal', 'true');
+    historyModal.setAttribute('aria-labelledby', 'invHistoryTitle');
+    historyModal.innerHTML = `<div class="modal-card inv-history-card">
+      <header class="modal-head">
+        <div>
+          <h2 id="invHistoryTitle">Verlauf</h2>
+          <p class="modal-sub">Erfolgreiche Transfers und Anlegen-Aktionen dieser Sitzung.</p>
+        </div>
+        <button type="button" class="icon-btn" data-history-close aria-label="Schließen">✕</button>
+      </header>
+      <div class="inv-history-actions">
+        <button type="button" class="btn ghost small" data-history-undo-all>Alle rückgängig</button>
+      </div>
+      <div class="inv-history-list" data-history-list></div>
+    </div>`;
+    document.body.appendChild(historyModal);
+    historyModal.addEventListener('click', async (event) => {
+      if (event.target === historyModal || event.target.closest('[data-history-close]')) {
+        closeHistoryModal();
+        return;
+      }
+      if (event.target.closest('[data-history-undo-all]')) {
+        event.preventDefault();
+        const btn = event.target.closest('[data-history-undo-all]');
+        if (!btn || btn.disabled) return;
+        btn.disabled = true;
+        try {
+          await undoAllHistory();
+        } finally {
+          renderHistoryModalList();
+        }
+        return;
+      }
+      const undoBtn = event.target.closest('[data-history-undo]');
+      if (undoBtn) {
+        event.preventDefault();
+        const entry = actionHistory.find((item) => item.id === undoBtn.dataset.historyUndo);
+        if (!entry) return;
+        undoBtn.disabled = true;
+        await undoHistoryEntry(entry);
+        renderHistoryModalList();
+      }
+    });
+    const onKey = (event) => {
+      if (event.key !== 'Escape' || !historyModal || historyModal.classList.contains('hidden')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeHistoryModal();
+    };
+    document.addEventListener('keydown', onKey, true);
+    return historyModal;
+  }
+
+  function openHistoryModal() {
+    const modal = ensureHistoryModal();
+    renderHistoryModalList();
+    modalOpen(modal);
+  }
+
+  function closeHistoryModal() {
+    if (historyModal) modalClose(historyModal);
+  }
+
+  // ---------- Beutetasche aufräumen (Vorschau + Regeln) ----------
+  function cleanupItemKey(item) {
+    return String((item && (item.instanceId || item.hash)) || '');
+  }
+
+  function cleanupItemNote(item) {
+    const notes = (getCfg().bungie && getCfg().bungie.itemNotes) || {};
+    return String(notes[String(item.instanceId || '')] || notes[String(item.hash || '')] || '').trim();
+  }
+
+  function cleanupHasAnyNotes() {
+    const notes = (getCfg().bungie && getCfg().bungie.itemNotes) || {};
+    return Object.values(notes).some((value) => String(value || '').trim());
+  }
+
+  function cleanupCandidatesFor(characterId, rules) {
+    const list = ((data && data.backpack && data.backpack[characterId]) || []).slice();
+    return list.filter((item) => {
+      if (!item || !item.instanceId) return false;
+      if (rules.keepGodrolls && item.godRoll) return false;
+      if (rules.keepChampions && championTypes(item).length > 0) return false;
+      if (rules.keepNotes && cleanupItemNote(item)) return false;
+      if (Number(rules.minPower) > 0 && (Number(item.power) || 0) >= Number(rules.minPower)) return false;
+      return true;
+    });
+  }
+
+  const cleanupState = {
+    characterId: '',
+    hasNotes: false,
+    candidates: [],
+    selected: new Set()
+  };
+
+  function cleanupRulesFromModal() {
+    if (!cleanupModal) return { keepGodrolls: true, keepChampions: true, keepNotes: false, minPower: 0 };
+    const powerInput = cleanupModal.querySelector('[data-cleanup-min-power]');
+    return {
+      keepGodrolls: cleanupModal.querySelector('[data-cleanup-rule="godroll"]') ? cleanupModal.querySelector('[data-cleanup-rule="godroll"]').checked === true : false,
+      keepChampions: cleanupModal.querySelector('[data-cleanup-rule="champions"]') ? cleanupModal.querySelector('[data-cleanup-rule="champions"]').checked === true : false,
+      keepNotes: cleanupModal.querySelector('[data-cleanup-rule="notes"]') ? cleanupModal.querySelector('[data-cleanup-rule="notes"]').checked === true : false,
+      minPower: Math.max(0, Math.round(Number(powerInput && powerInput.value) || 0))
+    };
+  }
+
+  function cleanupUpdateCounter() {
+    if (!cleanupModal) return;
+    const counter = cleanupModal.querySelector('[data-cleanup-counter]');
+    const confirmBtn = cleanupModal.querySelector('[data-cleanup-confirm]');
+    const count = cleanupState.selected.size;
+    if (counter) counter.textContent = `${count} Items → Tresor`;
+    if (confirmBtn) confirmBtn.disabled = count === 0;
+  }
+
+  function renderCleanupList() {
+    if (!cleanupModal) return;
+    const list = cleanupModal.querySelector('[data-cleanup-list]');
+    if (!list) return;
+    const rules = cleanupRulesFromModal();
+    const candidates = cleanupCandidatesFor(cleanupState.characterId, rules);
+    cleanupState.candidates = candidates;
+    cleanupState.selected = new Set(candidates.map(cleanupItemKey));
+    if (!candidates.length) {
+      list.innerHTML = '<div class="inv-cleanup-empty">Keine Kandidaten – alle Items sind durch die aktiven Regeln geschützt.</div>';
+      cleanupUpdateCounter();
+      return;
+    }
+    list.innerHTML = candidates.map((item) => {
+      const key = cleanupItemKey(item);
+      const power = Number(item.power) || 0;
+      const reason = rules.minPower > 0 && power < rules.minPower ? 'Unter Power' : 'Keine Schutzregel';
+      const type = item.typeName || item.frame || 'Item';
+      return `<label class="inv-cleanup-item">
+        <input type="checkbox" data-cleanup-item="${esc(key)}" checked>
+        <span class="inv-cleanup-item-main">
+          <strong>${esc(item.name || 'Item')}</strong>
+          <small>${esc(String(power || '—'))} Power · ${esc(type)} · ${esc(reason)}</small>
+        </span>
+      </label>`;
+    }).join('');
+    cleanupUpdateCounter();
+  }
+
+  function ensureCleanupModal() {
+    if (!cleanupModal || !cleanupModal.isConnected) {
+      cleanupModal = document.createElement('div');
+      cleanupModal.id = 'inventoryCleanupModal';
+      cleanupModal.className = 'modal inv-cleanup-modal hidden';
+      cleanupModal.setAttribute('role', 'dialog');
+      cleanupModal.setAttribute('aria-modal', 'true');
+      cleanupModal.setAttribute('aria-labelledby', 'invCleanupTitle');
+      document.body.appendChild(cleanupModal);
+      cleanupModal.addEventListener('click', async (event) => {
+        if (event.target === cleanupModal || event.target.closest('[data-cleanup-close]') || event.target.closest('[data-cleanup-cancel]')) {
+          closeCleanupModal();
+          return;
+        }
+        const confirmBtn = event.target.closest('[data-cleanup-confirm]');
+        if (confirmBtn) {
+          event.preventDefault();
+          if (confirmBtn.disabled) return;
+          const moves = cleanupState.candidates
+            .filter((item) => cleanupState.selected.has(cleanupItemKey(item)))
+            .map((item) => ({ item, owner: cleanupState.characterId }));
+          if (!moves.length) return;
+          closeCleanupModal();
+          await runTransferBatch(moves, { title: 'Beutetasche aufräumen' });
+        }
+      });
+      cleanupModal.addEventListener('change', (event) => {
+        const charSelect = event.target.closest('[data-cleanup-char]');
+        if (charSelect) {
+          cleanupState.characterId = String(charSelect.value || '');
+          renderCleanupList();
+          return;
+        }
+        const ruleInput = event.target.closest('[data-cleanup-rule], [data-cleanup-min-power]');
+        if (ruleInput) {
+          renderCleanupList();
+          return;
+        }
+        const itemInput = event.target.closest('[data-cleanup-item]');
+        if (itemInput) {
+          const key = String(itemInput.dataset.cleanupItem || '');
+          if (itemInput.checked) cleanupState.selected.add(key);
+          else cleanupState.selected.delete(key);
+          cleanupUpdateCounter();
+        }
+      });
+      const onKey = (event) => {
+        if (event.key !== 'Escape' || !cleanupModal || cleanupModal.classList.contains('hidden')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeCleanupModal();
+      };
+      document.addEventListener('keydown', onKey, true);
+    }
+    return cleanupModal;
+  }
+
+  function openCleanupModal() {
+    if (!data || !data.membershipType) {
+      toast('Erst Inventar laden.', 'warning', 2200);
+      return;
+    }
+    const modal = ensureCleanupModal();
+    const characters = (data.characters || []).filter((character) => character && character.id);
+    let defaultChar = '';
+    if (loadoutCharSelect && loadoutCharSelect.value && (data.backpack || {})[loadoutCharSelect.value]) {
+      defaultChar = String(loadoutCharSelect.value);
+    }
+    if (!defaultChar && characters.length) defaultChar = String(characters[0].id);
+    if (!defaultChar) defaultChar = Object.keys(data.backpack || {})[0] || '';
+    cleanupState.characterId = defaultChar;
+    cleanupState.hasNotes = cleanupHasAnyNotes();
+    const options = characters.map((character) => `<option value="${esc(character.id)}"${String(character.id) === defaultChar ? ' selected' : ''}>${esc(characterLabel(character.id) || character.id)}</option>`).join('');
+    modal.innerHTML = `<div class="modal-card inv-cleanup-card">
+      <header class="modal-head">
+        <div>
+          <h2 id="invCleanupTitle">Beutetasche aufräumen</h2>
+          <p class="modal-sub">Nicht geschützte Items aus der Beutetasche in den Tresor verschieben.</p>
+        </div>
+        <button type="button" class="icon-btn" data-cleanup-close aria-label="Schließen">✕</button>
+      </header>
+      <div class="inv-cleanup-controls">
+        <label class="inv-cleanup-row">Charakter
+          <select data-cleanup-char>${options || '<option value="">—</option>'}</select>
+        </label>
+        <div class="settings-checks">
+          <label class="check-row"><input type="checkbox" data-cleanup-rule="godroll" checked><span>Godrolls behalten</span></label>
+          <label class="check-row"><input type="checkbox" data-cleanup-rule="champions" checked><span>Champion-Brecher behalten</span></label>
+          ${cleanupState.hasNotes ? '<label class="check-row"><input type="checkbox" data-cleanup-rule="notes" checked><span>Notizen behalten</span></label>' : ''}
+        </div>
+        <label class="inv-cleanup-row">Nur unter Power
+          <input type="number" min="0" max="3000" step="1" value="0" data-cleanup-min-power aria-label="Nur unter Power">
+          <span class="field-hint">0 = aus</span>
+        </label>
+      </div>
+      <div class="inv-cleanup-list" data-cleanup-list></div>
+      <div class="inv-cleanup-footer">
+        <span class="inv-cleanup-counter" data-cleanup-counter>0 Items → Tresor</span>
+        <div class="inv-cleanup-actions">
+          <button type="button" class="btn ghost" data-cleanup-cancel>Abbrechen</button>
+          <button type="button" class="btn primary" data-cleanup-confirm disabled>In den Tresor verschieben</button>
+        </div>
+      </div>
+    </div>`;
+    renderCleanupList();
+    modalOpen(modal);
+  }
+
+  function closeCleanupModal() {
+    if (cleanupModal) modalClose(cleanupModal);
+  }
 
   function tileKey(tile) {
     return `${tile.dataset.invKind || ''}:${tile.dataset.invOwner || ''}:${tile.dataset.invSelect || ''}`;
@@ -1471,59 +1904,9 @@ export function createInventory(ctx) {
       confirmLabel: 'Verschieben'
     });
     if (!confirmed) return;
-    const results = [];
-    let okCount = 0;
-    for (const entry of entries) {
-      try {
-        const result = await api.bungieTransfer({
-          itemHash: entry.item.hash,
-          itemId: entry.item.instanceId,
-          stackSize: 1,
-          toVault: true,
-          characterId: entry.owner,
-          membershipType: data.membershipType
-        });
-        if (result && result.ok) {
-          okCount += 1;
-          moveLocally(entry.item, true, entry.owner);
-          rememberPendingMove(entry.item, { kind: 'vault' });
-          results.push({ ok: true, text: `${entry.item.name} → Tresor` });
-        } else if (result && isNotFoundError(result.error)) {
-          removeItemEverywhere(entry.item);
-          results.push({ ok: false, text: `${entry.item.name}: Item wurde nicht gefunden – vermutlich schon verschoben.` });
-        } else {
-          results.push({ ok: false, text: `${entry.item.name}: ${(result && result.error) || 'Transfer fehl'}` });
-        }
-      } catch (error) {
-        results.push({ ok: false, text: `${entry.item.name}: ${error.message || error}` });
-      }
-      await sleepMs(300);
-    }
     selection.clear();
     updateSelectionUi();
-    showResult(`Auswahl → Tresor: ${okCount}/${entries.length}`, results.slice(-60));
-    if (okCount) {
-      setUndo(`Auswahl → Tresor: ${okCount}`, async () => {
-        for (const entry of entries) {
-          try {
-            await api.bungieTransfer({
-              itemHash: entry.item.hash,
-              itemId: entry.item.instanceId,
-              stackSize: 1,
-              toVault: false,
-              characterId: entry.owner,
-              membershipType: data.membershipType
-            });
-            moveLocally(entry.item, false, entry.owner);
-          } catch (error) { /* egal */ }
-          await sleepMs(250);
-        }
-        render();
-        syncToolsView();
-      });
-    }
-    render();
-    syncToolsView();
+    await runTransferBatch(entries.map((entry) => ({ item: entry.item, owner: entry.owner })), { title: 'Auswahl → Tresor' });
   }
 
   async function batchLock() {
@@ -2458,6 +2841,29 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       handleDrop,
       doTransfer,
       doEquip,
+      pullPostmaster,
+      runTransferBatch,
+      history: {
+        open: openHistoryModal,
+        close: closeHistoryModal,
+        list: () => actionHistory.map((entry) => ({
+          id: entry.id,
+          at: entry.at,
+          kind: entry.kind,
+          itemName: entry.itemName,
+          direction: entry.direction,
+          target: entry.target,
+          characterId: entry.characterId,
+          character: entry.character,
+          status: entry.status
+        })),
+        clear: () => {
+          actionHistory.length = 0;
+          updateHistoryUi();
+          renderHistoryModalList();
+        }
+      },
+      cleanup: { open: openCleanupModal, close: closeCleanupModal },
       refresh,
       renderNow: () => { render(); syncToolsView(); },
       getData: () => data,
@@ -2591,7 +2997,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     }
     const warn = postmasterList.length >= 15 ? ' dinv-pm-warn' : '';
     return `<div class="dinv-cell${warn}" data-drop="char" data-drop-id="${esc(character.id)}"><div class="dinv-pm-row">${slots.join('')}</div>` +
-      `<button class="dinv-pm-pull" data-inv-pull="${esc(character.id)}"><span class="mail">✉</span>${postmasterList.length} Poststelle einsammeln</button></div>`;
+      `<button class="dinv-pm-pull" data-inv-pull="${esc(character.id)}"${pullPostmasterRunning ? ' disabled aria-disabled="true"' : ''}><span class="mail">✉</span>${postmasterList.length} Poststelle einsammeln</button></div>`;
   }
 
   // Tresor-Zelle für Waffen: flaches Raster - die Trennung nach
@@ -3425,13 +3831,24 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       syncToolsView();
       // Rückgängig: Tresor-Transfer zurück zum Charakter, Charakter-
       // Transfer zurück in den Tresor. Der Undo selbst bietet kein
-      // weiteres Undo an (undoable: false) – keine Schleife.
-      const undoActions = (undoable && item.instanceId) ? [{
+      // weiteres Undo/keinen neuen Verlaufseintrag an (record: false).
+      const historyEntry = (options.record !== false && item.instanceId)
+        ? recordHistory({
+          kind: 'transfer',
+          item,
+          direction: toVault ? '→ Tresor' : '→ Charakter',
+          target: toVault ? 'vault' : characterId,
+          characterId,
+          character: characterLabel(characterId),
+          undo: async () => {
+            const live = findAnyItemById(item.instanceId) || item;
+            return doTransfer(live, !toVault, characterId, { undoable: false, record: false });
+          }
+        })
+        : null;
+      const undoActions = (undoable && historyEntry) ? [{
         label: 'Rückgängig',
-        run: async () => {
-          const ok = await doTransfer(item, !toVault, characterId, { undoable: false });
-          if (!ok) toast('Rückgängig fehlgeschlagen.', 'error', 3200);
-        }
+        run: async () => { await undoHistoryEntry(historyEntry); }
       }] : [];
       toast(toVault ? 'Item in den Tresor gelegt.' : 'Item zum Charakter geholt.', 'success', 8000, false, undoActions);
       return true;
@@ -3483,12 +3900,23 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       closePopup();
       render();
       syncToolsView();
-      const undoActions = (undoable && item.instanceId && previous && previous.instanceId) ? [{
+      const historyEntry = (options.record !== false && item.instanceId && previous && previous.instanceId)
+        ? recordHistory({
+          kind: 'equip',
+          item,
+          direction: 'Angelegt',
+          target: characterId,
+          characterId,
+          character: characterLabel(characterId),
+          undo: async () => {
+            const live = findAnyItemById(previous.instanceId) || previous;
+            return doEquip(live, characterId, { undoable: false, record: false });
+          }
+        })
+        : null;
+      const undoActions = (undoable && historyEntry) ? [{
         label: 'Rückgängig',
-        run: async () => {
-          const ok = await doEquip(previous, characterId, { undoable: false });
-          if (!ok) toast('Rückgängig fehlgeschlagen.', 'error', 3200);
-        }
+        run: async () => { await undoHistoryEntry(historyEntry); }
       }] : [];
       toast('Item angelegt.', 'success', 8000, false, undoActions);
       return true;
@@ -3560,56 +3988,98 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     return { failed: true, message: message2 };
   }
 
+  function lockPullButtons(locked) {
+    if (!view) return;
+    for (const button of view.querySelectorAll('[data-inv-pull]')) {
+      button.disabled = Boolean(locked);
+      if (locked) button.setAttribute('aria-disabled', 'true');
+      else button.removeAttribute('aria-disabled');
+    }
+  }
+
   async function pullPostmaster(characterId) {
     if (!data || !characterId) return;
+    if (pullPostmasterRunning) return;
     const list = (data.postmaster && data.postmaster[characterId]) || [];
     if (!list.length) { toast('Poststelle ist leer.', 'info', 1800); return; }
     const entries = [];
     let done = 0;
-    for (const item of list.slice()) {
-      try {
-        // Engramme sind per API nicht transferierbar (Bungie-Regel) -
-        // sie bleiben in der Poststelle, klare Meldung statt Fehler.
-        if (/engram/i.test(`${item.name || ''} ${item.typeName || ''}`)) {
-          entries.push({ ok: false, text: `${item.name}: Engramme müssen im Spiel eingesammelt werden` });
-          continue;
+    let processed = 0;
+    let cancelled = false;
+    const progress = openProgressDialog({
+      title: 'Poststelle einsammeln',
+      total: list.length,
+      current: list[0] ? (list[0].name || 'Item') : ''
+    });
+    activeProgressDialog = progress;
+    pullPostmasterRunning = true;
+    lockPullButtons(true);
+    try {
+      for (const item of list.slice()) {
+        if (progress.isCancelled()) { cancelled = true; break; }
+        progress.update({ done: processed, total: list.length, current: item.name || 'Item' });
+        try {
+          // Engramme sind per API nicht transferierbar (Bungie-Regel) -
+          // sie bleiben in der Poststelle, klare Meldung statt Fehler.
+          if (/engram/i.test(`${item.name || ''} ${item.typeName || ''}`)) {
+            entries.push({ ok: false, text: `${item.name}: Engramme müssen im Spiel eingesammelt werden` });
+            processed += 1;
+            progress.update({ done: processed, total: list.length, current: item.name || 'Item' });
+            if (progress.isCancelled()) { cancelled = true; break; }
+            continue;
+          }
+          const outcome = await pullWithRoom(item, characterId);
+          if (outcome.pulled) {
+            entries.push({ ok: true, text: outcome.madeRoom ? `${item.name} geholt (Platz geschafft: ${outcome.madeRoom} → Tresor)` : `${item.name} geholt` });
+            done += 1;
+            if (item.instanceId) sessionPulledPm.add(item.instanceId);
+            // Optimistisch: sofort aus der Poststelle in die Beutetasche
+            // (Bungie spiegelt Profile nach Transfers verzögert).
+            const pmList = data.postmaster[characterId] || [];
+            const index = pmList.indexOf(item);
+            if (index >= 0) pmList.splice(index, 1);
+            const bpList = (data.backpack[characterId] = data.backpack[characterId] || []);
+            if (item.instanceId && !bpList.some((e) => e.instanceId === item.instanceId)) bpList.push(item);
+            rememberPendingMove(item, { kind: 'backpack', characterId });
+            render();
+            lockPullButtons(true);
+            syncToolsView();
+          } else if (outcome.gone) {
+            // „not found" (1623) von Bungie = das Item existiert nicht
+            // mehr in der Poststelle - die Anzeige bereinigen.
+            removeItemEverywhere(item);
+            if (item.instanceId) sessionPulledPm.add(item.instanceId);
+            render();
+            lockPullButtons(true);
+            syncToolsView();
+            entries.push({ ok: true, text: `${item.name}: war bereits weg — Anzeige bereinigt` });
+            done += 1;
+          } else {
+            // Echte Fehler: Item bleibt in der Anzeige (es ist real da).
+            entries.push({ ok: false, text: `${item.name}: ${outcome.message}` });
+          }
+          processed += 1;
+          progress.update({ done: processed, total: list.length, current: item.name || 'Item' });
+          if (progress.isCancelled()) { cancelled = true; break; }
+          await new Promise((resolve) => setTimeout(resolve, bulkDelay(350)));
+        } catch (error) {
+          entries.push({ ok: false, text: `${item.name}: ${error.message || error}` });
+          processed += 1;
+          progress.update({ done: processed, total: list.length, current: item.name || 'Item' });
+          if (progress.isCancelled()) { cancelled = true; break; }
         }
-        const outcome = await pullWithRoom(item, characterId);
-        if (outcome.pulled) {
-          entries.push({ ok: true, text: outcome.madeRoom ? `${item.name} geholt (Platz geschafft: ${outcome.madeRoom} → Tresor)` : `${item.name} geholt` });
-          done += 1;
-          if (item.instanceId) sessionPulledPm.add(item.instanceId);
-          // Optimistisch: sofort aus der Poststelle in die Beutetasche
-          // (Bungie spiegelt Profile nach Transfers verzögert).
-          const pmList = data.postmaster[characterId] || [];
-          const index = pmList.indexOf(item);
-          if (index >= 0) pmList.splice(index, 1);
-          const bpList = (data.backpack[characterId] = data.backpack[characterId] || []);
-          if (item.instanceId && !bpList.some((e) => e.instanceId === item.instanceId)) bpList.push(item);
-          rememberPendingMove(item, { kind: 'backpack', characterId });
-          render();
-          syncToolsView();
-        } else if (outcome.gone) {
-          // „not found" (1623) von Bungie = das Item existiert nicht
-          // mehr in der Poststelle - die Anzeige bereinigen.
-          removeItemEverywhere(item);
-          if (item.instanceId) sessionPulledPm.add(item.instanceId);
-          render();
-          syncToolsView();
-          entries.push({ ok: true, text: `${item.name}: war bereits weg — Anzeige bereinigt` });
-          done += 1;
-        } else {
-          // Echte Fehler: Item bleibt in der Anzeige (es ist real da).
-          entries.push({ ok: false, text: `${item.name}: ${outcome.message}` });
-        }
-        await new Promise((resolve) => setTimeout(resolve, 350));
-      } catch (error) {
-        entries.push({ ok: false, text: `${item.name}: ${error.message || error}` });
       }
+      const title = `Poststelle — ${done}/${list.length} eingesammelt${cancelled ? ' (abgebrochen)' : ''}`;
+      showResult(title, entries);
+      if (cancelled) toast(`Poststelle: ${done}/${list.length} eingesammelt (abgebrochen).`, 'info', 2800);
+      render();
+      syncToolsView();
+    } finally {
+      activeProgressDialog = null;
+      progress.close();
+      pullPostmasterRunning = false;
+      lockPullButtons(false);
     }
-    showResult(`Poststelle — ${done}/${list.length} eingesammelt`, entries);
-    render();
-    syncToolsView();
   }
 
   // ---------- Drag & Drop (Pointer-Events mit setPointerCapture) ----------
@@ -8865,9 +9335,22 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     return '';
   }
 
-  async function refresh(silent) {
+  function postmasterIdsOf(snapshot) {
+    const ids = new Set();
+    for (const list of Object.values((snapshot && snapshot.postmaster) || {})) {
+      for (const item of list || []) {
+        if (item && item.instanceId) ids.add(String(item.instanceId));
+      }
+    }
+    return ids;
+  }
+
+  async function refresh(silent, options = {}) {
+    const auto = Boolean(options && options.auto);
     if (loading) return;
+    if (auto && !data) return;
     const previousSnapshot = data;
+    const previousPostmasterIds = auto ? postmasterIdsOf(previousSnapshot) : null;
     loading = true;
     if (refreshBtn) refreshBtn.disabled = true;
     if (!silent && body) body.innerHTML = '<div style="padding:20px;color:#7a8494">Inventar wird geladen …</div>';
@@ -8903,7 +9386,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
         const displayMessage = hint ? `${message} — ${hint}` : message;
         if (silent && data) {
           lastDiagnostics = (result && result.diagnostics) || null;
-          toast(displayMessage, 'error', 4200);
+          if (!auto) toast(displayMessage, 'error', 4200);
           return;
         }
         data = null;
@@ -8919,7 +9402,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       }
       data = result;
       computeSnapshotDiff(previousSnapshot, result);
-      if (result.offline) {
+      if (result.offline && !auto) {
         toast(`Offline-Stand vom ${new Date(Number(result.cachedAt) || Date.now()).toLocaleString(window.i18n ? window.i18n.locale() : 'de-DE')} – Bungie nicht erreichbar.`, 'warning', 4600, true);
       }
       setToolsData(result);
@@ -8940,14 +9423,26 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
         }
       }
       if (!silent) sessionPulledPm.clear();
-      compareItems = [];
-      closeCompare();
+      let newPostmaster = 0;
+      if (auto) {
+        for (const id of postmasterIdsOf(data)) {
+          if (!previousPostmasterIds.has(id)) newPostmaster += 1;
+        }
+      }
+      if (!auto) {
+        compareItems = [];
+        closeCompare();
+        selectedItem = null;
+        closePopup();
+      } else if (selectedItem) {
+        // Selektion und offenes Popup beim stillen Abgleich erhalten.
+        const fresh = findItem(selectedItem.key, selectedItem.kind, selectedItem.owner);
+        if (fresh) selectedItem = { ...selectedItem, item: fresh };
+      }
       renderStatus();
       if (loadoutCharSelect) {
         loadoutCharSelect.innerHTML = (result.characters || []).map((c) => `<option value="${esc(c.id)}">${esc(DIM.CLASS_NAMES[c.classType] || 'Hüter')}</option>`).join('');
       }
-      selectedItem = null;
-      closePopup();
       try { render(); } catch (error) { if (body) body.innerHTML = `<div style="padding:20px;color:#ff6b6b">Render-Fehler: ${esc(error.message || String(error))}</div>`; }
       renderLoadouts();
       if (navigator.onLine && readOutbox().length && !outboxRunning) {
@@ -8960,10 +9455,17 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       } catch (error) {
         // Der Drawer darf einen Inventar-Refresh nie blockieren.
       }
+      if (auto) {
+        if (newPostmaster > 0) {
+          const count = newPostmaster;
+          toast(count === 1 ? `${count} neues Poststellen-Item` : `${count} neue Poststellen-Items`, 'info', 3200);
+        }
+        window.dispatchEvent(new CustomEvent('d2-inventory-auto-refreshed', { detail: { at: Date.now(), newPostmaster } }));
+      }
     } catch (error) {
       loading = false;
       if (refreshBtn) refreshBtn.disabled = false;
-      if (body) body.innerHTML = `<div style="padding:20px;color:#ff6b6b">${esc(error.message || String(error))}</div>`;
+      if (!auto && body) body.innerHTML = `<div style="padding:20px;color:#ff6b6b">${esc(error.message || String(error))}</div>`;
     }
   }
 
@@ -9575,50 +10077,80 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     loadoutQueueRunning = true;
     let done = 0;
     let failed = 0;
-    while (!loadoutQueuePaused) {
-      const entry = loadoutQueue.find((item) => item.state === 'pending');
-      if (!entry) break;
-      entry.state = 'running';
-      renderLoadoutQueuePanel();
-      const loadout = ((getCfg().bungie && getCfg().bungie.loadouts) || []).find((item) => item.id === entry.loadoutId);
-      if (!loadout || !loadout.characterId) {
-        entry.state = 'failed';
-        entry.error = 'Loadout oder Charakter fehlt.';
-        failed += 1;
-        renderLoadoutQueuePanel();
-        continue;
-      }
-      showQueueBar(`Läuft: „${loadout.name}“ · ${done} fertig, ${failed} übersprungen`, true);
-      const blocking = loadoutConflicts(loadout, loadout.characterId).filter((item) => item.blocking);
-      if (blocking.length) {
-        entry.state = 'failed';
-        entry.error = blocking[0].text;
-        failed += 1;
-        showQueueBar(`Übersprungen: „${loadout.name}“ – ${blocking[0].text}`, true);
-        toast(`„${loadout.name}“ übersprungen: ${blocking[0].text}`, 'warning', 3600);
-        renderLoadoutQueuePanel();
-        continue;
-      }
-      try {
-        await applyLoadout(entry.loadoutId, { skipConfirm: true, fromQueue: true });
-        const unresolved = (loadout.items || []).filter((item) => item.instanceId && locateItem(item.instanceId, loadout.characterId).loc === 'unknown');
-        if (unresolved.length) {
-          entry.state = 'failed';
-          entry.error = `${unresolved.length} Item(s) nicht im Inventar gefunden.`;
-          failed += 1;
-        } else {
-          entry.state = 'done';
-          done += 1;
+    let processed = 0;
+    const pendingAtStart = loadoutQueue.filter((entry) => entry.state === 'pending').length;
+    const firstPending = loadoutQueue.find((entry) => entry.state === 'pending');
+    const progress = pendingAtStart > 0
+      ? openProgressDialog({
+        title: 'Loadout-Warteschlange',
+        total: pendingAtStart,
+        current: firstPending ? (firstPending.name || 'Loadout') : '',
+        onCancel: () => {
+          // Abbrechen = Queue anhalten; verbleibende Einträge bleiben pending.
+          loadoutQueuePaused = true;
+          renderLoadoutQueuePanel();
         }
-      } catch (error) {
-        entry.state = 'failed';
-        entry.error = (error && error.message) || 'Anwenden fehlgeschlagen.';
-        failed += 1;
+      })
+      : null;
+    if (progress) activeProgressDialog = progress;
+    try {
+      while (!loadoutQueuePaused) {
+        const entry = loadoutQueue.find((item) => item.state === 'pending');
+        if (!entry) break;
+        entry.state = 'running';
+        renderLoadoutQueuePanel();
+        if (progress) progress.update({ done: processed, total: pendingAtStart, current: entry.name || 'Loadout' });
+        const loadout = ((getCfg().bungie && getCfg().bungie.loadouts) || []).find((item) => item.id === entry.loadoutId);
+        if (!loadout || !loadout.characterId) {
+          entry.state = 'failed';
+          entry.error = 'Loadout oder Charakter fehlt.';
+          failed += 1;
+          processed += 1;
+          renderLoadoutQueuePanel();
+          if (progress) progress.update({ done: processed, total: pendingAtStart, current: entry.name || 'Loadout' });
+          continue;
+        }
+        showQueueBar(`Läuft: „${loadout.name}“ · ${done} fertig, ${failed} übersprungen`, true);
+        const blocking = loadoutConflicts(loadout, loadout.characterId).filter((item) => item.blocking);
+        if (blocking.length) {
+          entry.state = 'failed';
+          entry.error = blocking[0].text;
+          failed += 1;
+          processed += 1;
+          showQueueBar(`Übersprungen: „${loadout.name}“ – ${blocking[0].text}`, true);
+          toast(`„${loadout.name}“ übersprungen: ${blocking[0].text}`, 'warning', 3600);
+          renderLoadoutQueuePanel();
+          if (progress) progress.update({ done: processed, total: pendingAtStart, current: entry.name || 'Loadout' });
+          continue;
+        }
+        try {
+          await applyLoadout(entry.loadoutId, { skipConfirm: true, fromQueue: true });
+          const unresolved = (loadout.items || []).filter((item) => item.instanceId && locateItem(item.instanceId, loadout.characterId).loc === 'unknown');
+          if (unresolved.length) {
+            entry.state = 'failed';
+            entry.error = `${unresolved.length} Item(s) nicht im Inventar gefunden.`;
+            failed += 1;
+          } else {
+            entry.state = 'done';
+            done += 1;
+          }
+        } catch (error) {
+          entry.state = 'failed';
+          entry.error = (error && error.message) || 'Anwenden fehlgeschlagen.';
+          failed += 1;
+        }
+        processed += 1;
+        renderLoadoutQueuePanel();
+        if (progress) progress.update({ done: processed, total: pendingAtStart, current: entry.name || 'Loadout' });
+        await new Promise((resolve) => setTimeout(resolve, bulkDelay(350)));
       }
-      renderLoadoutQueuePanel();
-      await new Promise((resolve) => setTimeout(resolve, 350));
+    } finally {
+      if (progress) {
+        if (activeProgressDialog === progress) activeProgressDialog = null;
+        progress.close();
+      }
+      loadoutQueueRunning = false;
     }
-    loadoutQueueRunning = false;
     renderLoadoutQueuePanel();
     if (loadoutQueuePaused) {
       showQueueBar('Warteschlange angehalten – „Fortsetzen“ drücken.', true);
@@ -9902,46 +10434,88 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     syncToolsView();
   }
 
-  // Duplikate (gleicher Hash + Klasse) aus Beutetaschen in den Tresor.
-  async function runTransferBatch(moves) {
+  // Sammel-Transfer in den Tresor (Duplikate, Auswahl, Aufräumen).
+  async function runTransferBatch(moves, options = {}) {
+    const list = Array.isArray(moves) ? moves : [];
+    const title = String(options.title || 'Duplikate → Tresor');
     const results = [];
     const failed = [];
     let okCount = 0;
-    for (const entry of moves) {
-      try {
-        const result = await api.bungieTransfer({
-          itemHash: entry.item.hash,
-          itemId: entry.item.instanceId,
-          stackSize: 1,
-          toVault: true,
-          characterId: entry.owner,
-          membershipType: data.membershipType
+    let cancelled = false;
+    const progress = openProgressDialog({
+      title,
+      total: list.length,
+      current: list[0] && list[0].item ? (list[0].item.name || 'Item') : ''
+    });
+    activeProgressDialog = progress;
+    try {
+      for (let index = 0; index < list.length; index += 1) {
+        if (progress.isCancelled()) { cancelled = true; break; }
+        const entry = list[index];
+        progress.update({
+          done: index,
+          total: list.length,
+          current: entry && entry.item ? (entry.item.name || 'Item') : 'Item'
         });
-        if (result && result.ok) {
-          okCount += 1;
-          moveLocally(entry.item, true, entry.owner);
-          rememberPendingMove(entry.item, { kind: 'vault' });
-          results.push({ ok: true, text: `${entry.item.name} → Tresor` });
-        } else if (result && isNotFoundError(result.error)) {
-          removeItemEverywhere(entry.item);
-          results.push({ ok: false, text: `${entry.item.name}: Item wurde nicht gefunden – vermutlich schon verschoben.` });
-        } else {
+        try {
+          const result = await api.bungieTransfer({
+            itemHash: entry.item.hash,
+            itemId: entry.item.instanceId,
+            stackSize: 1,
+            toVault: true,
+            characterId: entry.owner,
+            membershipType: data.membershipType
+          });
+          if (result && result.ok) {
+            okCount += 1;
+            moveLocally(entry.item, true, entry.owner);
+            rememberPendingMove(entry.item, { kind: 'vault' });
+            results.push({ ok: true, text: `${entry.item.name} → Tresor` });
+            if (entry.item.instanceId) {
+              recordHistory({
+                kind: 'transfer',
+                item: entry.item,
+                direction: '→ Tresor',
+                target: 'vault',
+                characterId: entry.owner,
+                character: characterLabel(entry.owner),
+                undo: async () => {
+                  const live = findAnyItemById(entry.item.instanceId) || entry.item;
+                  return doTransfer(live, false, entry.owner, { undoable: false, record: false });
+                }
+              });
+            }
+          } else if (result && isNotFoundError(result.error)) {
+            removeItemEverywhere(entry.item);
+            results.push({ ok: false, text: `${entry.item.name}: Item wurde nicht gefunden – vermutlich schon verschoben.` });
+          } else {
+            failed.push(entry);
+            results.push({ ok: false, text: `${entry.item.name}: ${(result && result.error) || 'Transfer fehl'}` });
+          }
+        } catch (error) {
           failed.push(entry);
-          results.push({ ok: false, text: `${entry.item.name}: ${(result && result.error) || 'Transfer fehl'}` });
+          results.push({ ok: false, text: `${entry.item.name}: ${error.message || error}` });
         }
-      } catch (error) {
-        failed.push(entry);
-        results.push({ ok: false, text: `${entry.item.name}: ${error.message || error}` });
+        progress.update({
+          done: index + 1,
+          total: list.length,
+          current: entry && entry.item ? (entry.item.name || 'Item') : 'Item'
+        });
+        if (progress.isCancelled()) { cancelled = true; break; }
+        if (index < list.length - 1) await sleepMs(bulkDelay(350));
       }
-      await sleepMs(350);
+    } finally {
+      activeProgressDialog = null;
+      progress.close();
     }
     const actions = failed.length
-      ? [{ label: 'Fehlgeschlagene erneut', run: () => runTransferBatch(failed) }]
+      ? [{ label: 'Fehlgeschlagene erneut', run: () => runTransferBatch(failed, { title }) }]
       : [];
-    showResult(`Duplikate → Tresor: ${okCount}/${moves.length}`, results.slice(-80), actions);
+    const summaryTitle = `${title}: ${okCount}/${list.length}${cancelled ? ' (abgebrochen)' : ''}`;
+    showResult(summaryTitle, results.slice(-80), actions);
     render();
     syncToolsView();
-    return { okCount, failed };
+    return { okCount, failed, cancelled };
   }
 
   async function moveDuplicatesToVault() {
@@ -9979,7 +10553,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     if (!confirmed) return;
     duplicatesBtn.disabled = true;
     try {
-      await runTransferBatch(moves);
+      await runTransferBatch(moves, { title: 'Duplikate → Tresor' });
     } finally {
       duplicatesBtn.disabled = false;
     }
@@ -11184,6 +11758,21 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     }
   });
   window.addEventListener('d2-inventory-back', (event) => {
+    if (activeProgressDialog && activeProgressDialog.isOpen()) {
+      activeProgressDialog.requestCancel();
+      event.preventDefault();
+      return;
+    }
+    if (historyModal && !historyModal.classList.contains('hidden')) {
+      closeHistoryModal();
+      event.preventDefault();
+      return;
+    }
+    if (cleanupModal && !cleanupModal.classList.contains('hidden')) {
+      closeCleanupModal();
+      event.preventDefault();
+      return;
+    }
     if (isHidden()) return;
     if (quickMenu && quickMenu.classList.contains('open')) {
       closeQuickMenu();
@@ -11745,6 +12334,8 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     });
   }
   if (duplicatesBtn) duplicatesBtn.addEventListener('click', () => moveDuplicatesToVault());
+  if (cleanupBtn) cleanupBtn.addEventListener('click', () => openCleanupModal());
+  if (historyBtn) historyBtn.addEventListener('click', () => openHistoryModal());
 
   if (loadoutSaveBtn) {
     loadoutSaveBtn.addEventListener('click', () => {
@@ -12021,6 +12612,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
 
   return {
     isHidden, isOpen, open, close: closeFn, toggle, refresh, renderLoadouts: renderLoadoutsFn,
+    autoRefresh: () => refresh(true, { auto: true }),
     queueLoadout,
     renderLoadoutQueue: renderLoadoutQueuePanel,
     openPostmaster,

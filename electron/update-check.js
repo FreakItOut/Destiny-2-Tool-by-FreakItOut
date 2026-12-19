@@ -42,6 +42,39 @@ function parseLatestRelease(json, currentVersion) {
 }
 
 let cache = { at: 0, value: null };
+const STARTUP_SKIP_FLAGS = ['--smoke', '--screenshot'];
+
+// Läufe für Tests/Screenshots dürfen beim Start kein Netz ansprechen.
+function isAutomatedRun(argv) {
+  const list = Array.isArray(argv) ? argv : [];
+  return list.some((entry) => {
+    const arg = String(entry || '').split('=')[0];
+    return STARTUP_SKIP_FLAGS.includes(arg);
+  });
+}
+
+// Reine Start-Gating-Logik: nur einmal, nur wenn aktiviert und kein
+// automatisierter Test-/Screenshot-Lauf.
+function shouldRunStartupUpdateCheck(options = {}) {
+  if (!options || options.enabled === false) return false;
+  if (options.automated === true) return false;
+  if (options.checked === true) return false;
+  return true;
+}
+
+// Nur bei tatsächlich neuerer Version ein Event-Payload liefern.
+function startupUpdatePayload(result) {
+  if (!result || !result.ok || result.updateAvailable !== true) return null;
+  const latest = String(result.latest || '').trim();
+  if (!latest) return null;
+  const url = String(result.url || '').trim();
+  return {
+    current: String(result.current || ''),
+    latest,
+    url: /^https:\/\//i.test(url) ? url : '',
+    publishedAt: String(result.publishedAt || '')
+  };
+}
 
 function checkForUpdate(currentVersion, options = {}) {
   const force = Boolean(options && options.force);
@@ -117,6 +150,9 @@ module.exports = {
   compareVersions,
   parseLatestRelease,
   checkForUpdate,
+  isAutomatedRun,
+  shouldRunStartupUpdateCheck,
+  startupUpdatePayload,
   LATEST_RELEASE_URL,
   CACHE_MS
 };

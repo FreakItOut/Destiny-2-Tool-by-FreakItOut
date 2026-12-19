@@ -1797,6 +1797,62 @@ window.__I18N_EN__ = {
   "Über / Updates": "About / Updates",
   "Nach Updates suchen": "Check for updates",
   "Release öffnen": "Open release",
+  "Beim Start nach Updates suchen": "Check for updates on startup",
+  "Overlay ausblenden, wenn ein anderes Programm im Vordergrund ist": "Hide overlay when another program is in the foreground",
+  "Kehrt zurück, sobald Destiny 2 wieder aktiv ist.": "Returns as soon as Destiny 2 is active again.",
+  "Automatisch aktualisieren": "Auto refresh",
+  "60 Sekunden": "60 seconds",
+  "120 Sekunden": "120 seconds",
+  "300 Sekunden": "300 seconds",
+  "Gleicht Profil und Inventar im Overlay leise ab (nur bei sichtbarem Overlay oder laufendem Spiel).": "Silently syncs profile and inventory in the overlay (only while the overlay is visible or the game is running).",
+  "Was ist neu? & Update-Hinweis": "What's new? & update notice",
+  "Nach einem Update die Neuerungen sehen; optionaler Start-Check mit Hinweis und „Was ist neu?“-Link.": "See the changes after an update; optional startup check with notice and “What's new?” link.",
+  "Overlay blendet bei anderen Programmen aus und kehrt zu Destiny 2 zurück; optionaler Inventar-Abgleich im Hintergrund.": "Overlay hides for other programs and returns to Destiny 2; optional background inventory sync.",
+  "Poststelle einsammeln, Duplikate → Tresor und Loadout-Warteschlange mit X/N und Abbrechen-Button.": "Collect postmaster, duplicates → vault and loadout queue with X/N and cancel button.",
+  "Die letzten 25 Transfers/Equips rückgängig machen; Beutetasche regelbasiert mit Vorschau aufräumen.": "Undo the last 25 transfers/equips; clean up the backpack with rule-based preview.",
+  "Controller-Kurzhilfe": "Controller quick help",
+  "Aktuelle Belegung als Cheat-Sheet in der Overlay-Leiste und Befehlspalette.": "Current bindings as a cheat sheet in the overlay bar and command palette.",
+  "Controller-Hilfe": "Controller help",
+  "Beutetasche aufräumen: geschützte Items behalten, Rest in den Tresor": "Clean up loot bag: keep protected items, move the rest to the vault",
+  "Aktionsverlauf mit Rückgängig": "Action history with undo",
+  "Overlay ist ausgeblendet – Guide-Taste drücken, um es zu öffnen.": "Overlay is hidden – press the Guide button to open it.",
+  "Nachladen / Aktualisieren": "Reload / refresh",
+  "Einstellungen (View/Back) nur bei sichtbarem Overlay": "Settings (View/Back) only while the overlay is visible",
+  "Aktuelle Belegung aus den Einstellungen – passt sich eigenen Tasten an.": "Current binding from the settings – adapts to custom buttons.",
+  "In den Tresor verschieben": "Move to vault",
+  "Bricht nach dem aktuellen Schritt ab …": "Cancels after the current step…",
+  "Fortschritt": "Progress",
+  "Erfolgreiche Transfers und Anlegen-Aktionen dieser Sitzung.": "Successful transfers and equip actions from this session.",
+  "Alle rückgängig": "Undo all",
+  "Rückgängig gemacht": "Undone",
+  "Noch keine Aktionen im Verlauf.": "No actions in the history yet.",
+  "Keine offenen Aktionen zum Rückgängigmachen.": "No open actions to undo.",
+  "Beutetasche aufräumen": "Clean up loot bag",
+  "Nicht geschützte Items aus der Beutetasche in den Tresor verschieben.": "Move unprotected items from the loot bag to the vault.",
+  "Godrolls behalten": "Keep god rolls",
+  "Champion-Brecher behalten": "Keep Champion breakers",
+  "Notizen behalten": "Keep notes",
+  "Nur unter Power": "Only below Power",
+  "0 = aus": "0 = off",
+  "Keine Kandidaten – alle Items sind durch die aktiven Regeln geschützt.": "No candidates – all items are protected by the active rules.",
+  "Keine Schutzregel": "No protection rule",
+  "Unter Power": "Below Power",
+  "Poststelle einsammeln": "Collect postmaster",
+  "Nicht belegt": "Unbound",
+  "Klick": "Click",
+  "Zurück": "Back",
+  "Präzision": "Precision",
+  "Kategorie zurück": "Category back",
+  "Kategorie weiter": "Category next",
+  "Einstellungen": "Settings",
+  "Ausblenden": "Hide",
+  "Notizen": "Notes",
+  "HUD (Tasten-Legende)": "HUD (key legend)",
+  "Overlay umschalten": "Toggle overlay",
+  "Einstellungen öffnen": "Open settings",
+  "Overlay ein-/ausblenden (Kombination)": "Toggle overlay (combination)",
+  "kurz:": "short:",
+  "halten:": "hold:",
   "Noch nicht geprüft.": "Not checked yet.",
   "Keine automatische Installation – der Download läuft nur über die Release-Seite.": "No automatic installation – downloads only happen via the release page.",
   "Prüfung läuft …": "Checking …",
@@ -6983,5 +7039,29 @@ window.__I18N_PATTERNS__ = [
   [
     "^`Champion-Abdeckung: (.+?)`$",
     "`Champion Coverage: __PH0__`"
+  ],
+  [
+    "^(\\d+) neue Poststellen-Items$",
+    "__PH0__ new postmaster items"
+  ],
+  [
+    "^(\\d+) neues Poststellen-Item$",
+    "__PH0__ new postmaster item"
+  ],
+  [
+    "^(\\d+) Items → Tresor$",
+    "__PH0__ items → vault"
+  ],
+  [
+    "^Aktuell: (.+)$",
+    "Current: __PH0__"
+  ],
+  [
+    "^Taste (\\d+)$",
+    "Button __PH0__"
+  ],
+  [
+    "^Poststelle — (\\d+)/(\\d+) eingesammelt \\(abgebrochen\\)$",
+    "Postmaster — __PH0__/__PH1__ collected (cancelled)"
   ]
 ];

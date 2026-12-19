@@ -80,6 +80,9 @@ jobs:
       - name: Update-Check
         run: node tools/update-check-test.js
 
+      - name: Release-Prepare
+        run: node tools/release-prepare-test.js
+
       - name: Startup-Budget
         run: npm run test:perf
 

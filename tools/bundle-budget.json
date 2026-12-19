@@ -1,6 +1,6 @@
 {
-  "rendererJs": 2400000,
+  "rendererJs": 2450000,
   "rendererCss": 300000,
   "electronJs": 910000,
-  "total": 3610000
+  "total": 3660000
 }

@@ -6,6 +6,40 @@ All notable changes to this project. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the versioning
 follows [Semantic Versioning](https://semver.org/).
 
+## [1.20.0] – 2026-12-19
+
+### New
+
+- **"What's new?" after an update** – After a version change the tool shows the
+  changes once (not on first install).
+- **Overlay hides for other programs** – New option "Hide overlay when another
+  program is in the foreground"; the overlay returns automatically when Destiny 2
+  is active again.
+- **Automatic sync in the overlay** – Optionally refreshes the inventory while
+  playing (off / 60 / 120 / 300 s), silently without losing popups or scroll
+  position; new postmaster items are reported.
+- **Update notice** – Optional silent check on startup (can be disabled), toast
+  with "What's new?" and "Open release"; still no download or auto-update.
+- **Progress and cancel** – "Collect postmaster", "Duplicates → vault" and the
+  loadout queue now show X/N and the current item and can be cancelled.
+- **Inventory history with undo stack** – The last 25 transfers/equips with time,
+  target and status; undo individually or "Undo all".
+- **Clean up backpack with preview** – Rule-based (god rolls, champion breakers,
+  notes, minimum power) with deselectable preview, progress and undo.
+- **Controller quick help** – Cheat sheet with the current bindings (overlay bar
+  "?" and command palette); when the overlay is hidden, a hint explains that the
+  Guide button opens it.
+
+### Technical
+
+- New tool `npm run release:prepare -- <version>` creates the bump as well as
+  changelog and release notes drafts from the Conventional Commits since the last
+  tag.
+- New GitHub workflow "Visual Snapshots" (PR on UI changes, nightly, manual);
+  snapshots run with a fixed scale factor of 1 and a fixed content size.
+- New tests: `release-prepare-test` (64 checks), app features 149, update check
+  24; E2E 623 checks (STD).
+
 ## [1.19.0] – 2026-12-15
 
 ### New

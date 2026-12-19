@@ -6,6 +6,7 @@
 
 import { qs, qsa, escapeHtml, toast, modalOpen, modalClose } from './ui.js';
 import { openChangelog } from './changelog.js';
+import { openControllerHelp } from './controller-help.js';
 import { openTour } from './tour.js';
 
 export function createPalette(ctx) {
@@ -67,6 +68,7 @@ export function createPalette(ctx) {
     actions.push({ label: 'Overlay umschalten', run: () => ctx.api.toggleOverlay().catch(() => {}) });
     actions.push({ label: 'Dashboard umschalten', run: () => (ctx.dashboard.hidden() ? ctx.dashboard.open() : ctx.dashboard.restore()) });
   actions.push({ label: 'Was ist neu? (Changelog)', run: () => openChangelog() });
+  actions.push({ label: 'Controller-Hilfe', run: () => openControllerHelp(getConfig) });
   actions.push({ label: 'Tour starten', run: () => openTour() });
     actions.push({ label: 'Notizen öffnen', run: () => { if (ctx.notesApi && ctx.notesApi.isHidden()) ctx.notesApi.open(); else if (ctx.notesApi) ctx.notesApi.close(); } });
     actions.push({ label: 'Wöchentliche Checkliste öffnen', run: () => ctx.checklistToggle() });

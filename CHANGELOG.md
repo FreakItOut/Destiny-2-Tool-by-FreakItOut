@@ -6,6 +6,40 @@ Alle wichtigen Änderungen an diesem Projekt. Das Format orientiert sich an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Versionierung an
 [Semantic Versioning](https://semver.org/lang/de/).
 
+## [1.20.0] – 2026-12-19
+
+### Neu
+
+- **„Was ist neu?“ nach einem Update** – Nach einem Versionswechsel zeigt das Tool
+  einmalig die Neuerungen (nicht beim Erststart).
+- **Overlay blendet sich bei anderen Programmen aus** – Neue Option „Overlay
+  ausblenden, wenn ein anderes Programm im Vordergrund ist“; das Overlay kehrt
+  automatisch zurück, sobald Destiny 2 wieder aktiv ist.
+- **Automatischer Abgleich im Overlay** – Optional aktualisiert das Tool das
+  Inventar während des Spiels (Aus / 60 / 120 / 300 s), still und ohne Popup oder
+  Scrollposition zu verlieren; neue Poststellen-Items werden gemeldet.
+- **Update-Hinweis** – Optionaler stiller Check beim Start (abschaltbar), Toast mit
+  „Was ist neu?“ und „Release öffnen“; weiterhin kein Download/Auto-Update.
+- **Fortschritt und Abbrechen** – „Poststelle einsammeln“, „Duplikate → Tresor“
+  und die Loadout-Warteschlange zeigen jetzt X/N und das aktuelle Item und lassen
+  sich abbrechen.
+- **Inventar-Verlauf mit Undo-Stack** – Die letzten 25 Transfers/Equips mit
+  Zeit, Ziel und Status; einzeln rückgängig machen oder „Alle rückgängig“.
+- **Beutetasche aufräumen mit Vorschau** – Regelbasiert (Godrolls, Champion-
+  Brecher, Notizen, Mindest-Power) mit abwählbarer Vorschau, Fortschritt und Undo.
+- **Controller-Kurzhilfe** – Cheat-Sheet mit der aktuellen Belegung (Overlay-
+  Leiste „?“ und Befehlspalette); bei verdecktem Overlay erklärt ein Hinweis, dass
+  die Guide-Taste das Overlay öffnet.
+
+### Technik
+
+- Neues Werkzeug `npm run release:prepare -- <version>` erzeugt Bump, Changelog-
+  und Release-Notes-Entwürfe aus den Conventional Commits seit dem letzten Tag.
+- Neuer GitHub-Workflow „Visual Snapshots“ (PR bei UI-Änderungen, nächtlich,
+  manuell); Snapshots laufen mit festem Scale-Faktor 1 und fester Inhaltsgröße.
+- Neue Tests: `release-prepare-test` (64 Prüfungen), App-Features 149, Update-Check
+  24; E2E 623 Prüfungen (STD).
+
 ## [1.19.0] – 2026-12-15
 
 ### Neu

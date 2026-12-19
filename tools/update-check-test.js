@@ -7,7 +7,7 @@
 // Aufruf: node tools/update-check-test.js
 // ============================================================
 
-const { compareVersions, parseLatestRelease } = require('../electron/update-check');
+const { compareVersions, parseLatestRelease, isAutomatedRun, shouldRunStartupUpdateCheck, startupUpdatePayload } = require('../electron/update-check');
 
 let checks = 0;
 let failures = 0;
@@ -46,6 +46,19 @@ check('Leere Antwort: kein Update, leere Felder', empty.updateAvailable === fals
 
 const noTag = parseLatestRelease({ html_url: 'https://example.com/r' }, '1.18.5');
 check('Fehlender Tag: kein Update', noTag.updateAvailable === false && noTag.latest === '', JSON.stringify(noTag));
+
+// Start-Check-Gating (rein, ohne Netz):
+check('Start-Check: standardmäßig erlaubt', shouldRunStartupUpdateCheck({ enabled: true, automated: false, checked: false }) === true);
+check('Start-Check: Aus-Schalter blockiert', shouldRunStartupUpdateCheck({ enabled: false, automated: false, checked: false }) === false);
+check('Start-Check: Smoke/Screenshot blockiert', shouldRunStartupUpdateCheck({ enabled: true, automated: true, checked: false }) === false);
+check('Start-Check: nur einmal pro Sitzung', shouldRunStartupUpdateCheck({ enabled: true, automated: false, checked: true }) === false);
+check('Automatisierte Läufe erkannt', isAutomatedRun(['electron', '.', '--smoke']) && isAutomatedRun(['electron', '.', '--screenshot']) && !isAutomatedRun(['electron', '.']));
+const startupPayload = startupUpdatePayload({ ok: true, current: '1.19.0', latest: '1.20.0', updateAvailable: true, url: 'https://github.com/a/b/releases/tag/v1.20.0', publishedAt: '2026-12-20T10:00:00Z' });
+check('Start-Payload nur bei neuerer Version', Boolean(startupPayload) && startupPayload.latest === '1.20.0' && startupPayload.url.startsWith('https://'), JSON.stringify(startupPayload));
+check('Start-Payload leer bei aktuellem Stand', startupUpdatePayload({ ok: true, current: '1.19.0', latest: '1.19.0', updateAvailable: false, url: '' }) === null);
+check('Start-Payload leer bei Fehler', startupUpdatePayload({ ok: false, error: 'Netzwerk' }) === null);
+const badPayload = startupUpdatePayload({ ok: true, latest: '2.0.0', updateAvailable: true, url: 'http://unsicher.example/r' });
+check('Start-Payload akzeptiert nur https-Release-Links', badPayload && badPayload.url === '', JSON.stringify(badPayload));
 
 if (failures) {
   console.error(`\n${failures} von ${checks} Prüfungen fehlgeschlagen.`);

@@ -20,6 +20,21 @@ process.on('uncaughtException', (error) => log('UNCAUGHT ' + (error && error.sta
 app.commandLine.appendSwitch('no-sandbox');
 app.disableHardwareAcceleration();
 
+// --- Deterministische visuelle Aufnahmen ------------------------------
+// Nur für die Screenshot-/Audit-Pfade (INV_SCREENSHOT, INV_PAGE_SHOTS,
+// INV_DIALOG_SHOTS, INV_TV_AUDIT, INV_TV_PROBE) aktiv. Normale E2E-Läufe
+// (INVTEST) bleiben bei der echten Uhr und der echten Fenstergröße, damit
+// zeitabhängige Prüfungen unverändert laufen.
+// Fester Device-Scale-Faktor 1: unabhängig von der DPI-Skalierung des
+// Hosts (z. B. 125 %/150 % lokal vs. 100 % auf einem CI-Runner).
+const VISUAL_CAPTURE = Boolean(process.env.INV_SCREENSHOT || process.env.INV_PAGE_SHOTS || process.env.INV_DIALOG_SHOTS);
+const DETERMINISTIC_DISPLAY = VISUAL_CAPTURE || Boolean(process.env.INV_TV_AUDIT || process.env.INV_TV_PROBE);
+if (DETERMINISTIC_DISPLAY) app.commandLine.appendSwitch('force-device-scale-factor', '1');
+// Feste Inhaltsgröße für Snapshots/Audits (entspricht der bisherigen
+// Fenstergröße 1400×900 inkl. Rahmen bei 100 % Skalierung: 1384×835).
+const VISUAL_CONTENT_WIDTH = 1384;
+const VISUAL_CONTENT_HEIGHT = 835;
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -61,7 +76,8 @@ setTimeout(() => finish(1, { ok: false, error: 'Watchdog: kein Ergebnis nach 130
 // Nur für die Screenshot-Pfade (INV_SCREENSHOT, INV_PAGE_SHOTS,
 // INV_DIALOG_SHOTS) aktiv. Normale E2E-Läufe (INVTEST) bleiben bei der
 // echten Uhr, damit zeitabhängige Prüfungen unverändert laufen.
-const VISUAL_CAPTURE = Boolean(process.env.INV_SCREENSHOT || process.env.INV_PAGE_SHOTS || process.env.INV_DIALOG_SHOTS);
+// VISUAL_CAPTURE wird oben bereits definiert (vor app ready, für den
+// Device-Scale-Switch).
 const FROZEN_NOW_ISO = '2026-12-01T12:00:00Z';
 // Friert Date (new Date()/Date.now()) auf einen festen Zeitpunkt ein und
 // setzt performance.now() auf 0, damit auch Laufzeitangaben (z. B. die
@@ -133,14 +149,25 @@ app.whenReady().then(() => {
   const displays = screen.getAllDisplays();
   const rightScreen = displays.filter((display) => display.bounds.x > 0).sort((a, b) => b.bounds.x - a.bounds.x)[0] || displays[displays.length - 1];
   const screenBounds = (rightScreen && rightScreen.bounds) || { x: 0, y: 0, width: 1400, height: 900 };
-  const win = new BrowserWindow({
-    x: Math.round(screenBounds.x + 20),
-    y: Math.round(screenBounds.y + 20),
-    width: Math.min(1400, screenBounds.width - 40),
-    height: Math.min(900, screenBounds.height - 40),
-    show: false,
-    webPreferences: { contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
-  });
+  const windowOptions = DETERMINISTIC_DISPLAY
+    ? {
+        x: Math.round(screenBounds.x + 20),
+        y: Math.round(screenBounds.y + 20),
+        useContentSize: true,
+        width: VISUAL_CONTENT_WIDTH,
+        height: VISUAL_CONTENT_HEIGHT,
+        show: false,
+        webPreferences: { contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
+      }
+    : {
+        x: Math.round(screenBounds.x + 20),
+        y: Math.round(screenBounds.y + 20),
+        width: Math.min(1400, screenBounds.width - 40),
+        height: Math.min(900, screenBounds.height - 40),
+        show: false,
+        webPreferences: { contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
+      };
+  const win = new BrowserWindow(windowOptions);
   win.webContents.on('console-message', (...args) => {
     let level = 0;
     let message = '';

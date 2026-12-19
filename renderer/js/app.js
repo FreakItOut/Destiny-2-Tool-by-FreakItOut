@@ -11,6 +11,8 @@ import { createOnboarding } from './onboarding.js';
 import { createNotes } from './notes.js';
 import { createChecklist } from './checklist.js';
 import { createOverlayLoadouts } from './overlay-loadouts.js';
+import { openChangelog } from './changelog.js';
+import { openControllerHelp, closeControllerHelp } from './controller-help.js';
 import { championTypes, CHAMPION_SHORT } from './champions.js';
 import {
   qs,
@@ -560,6 +562,7 @@ function commandDefinitions() {
     { label: 'Einstellungen: Darstellung', hint: 'Einstellungen', run: () => settings.open('appearance') },
     { label: 'Einstellungen: Overlay', hint: 'Einstellungen', run: () => settings.open('overlay') },
     { label: 'Einstellungen: Controller', hint: 'Einstellungen', run: () => settings.open('controller') },
+    { label: 'Controller-Hilfe', hint: 'Controller', run: () => openControllerHelp(() => cfg) },
     { label: 'Einstellungen: Schnittstellen', hint: 'Einstellungen', run: () => settings.open('security') },
     { label: 'Einstellungen: Bungie', hint: 'Einstellungen', run: () => settings.open('bungie') },
     { label: 'Overlay ein-/ausblenden', hint: 'Overlay', run: () => api.toggleOverlay() },
@@ -1450,7 +1453,97 @@ function applyOverlayState(next) {
   setInterval(updateHints, 1500);
 }
 
-// Animation-Klasse auf body anwenden.
+if (typeof api.onOverlayState === 'function') {
+  api.onOverlayState((next) => {
+    if (next) applyOverlayState(next);
+  });
+}
+
+// ------------------------------------------------------------
+// Auto-Abgleich Inventar/Overlay (optional, mindestens 30 s)
+// ------------------------------------------------------------
+const MIN_AUTO_REFRESH_SECONDS = 30;
+const MAX_AUTO_REFRESH_SECONDS = 600;
+function autoRefreshIntervalSeconds(value) {
+  const seconds = Math.round(Number(value) || 0);
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+  return Math.max(MIN_AUTO_REFRESH_SECONDS, Math.min(MAX_AUTO_REFRESH_SECONDS, seconds));
+}
+// Reine Gate-Logik: aktiv nur bei eingestelltem Intervall, online,
+// sichtbarem Overlay bzw. laufendem Spiel; bei verstecktem Overlay
+// (auch auto-versteckt) und ohne Spiel wird pausiert.
+function shouldAutoRefresh(state) {
+  if (!state || state.busy) return false;
+  const interval = autoRefreshIntervalSeconds(state.seconds);
+  if (interval <= 0) return false;
+  if (state.online === false) return false;
+  if (state.overlayHidden) return false;
+  if (!state.overlayVisible && !state.gameRunning) return false;
+  return !state.lastAt || state.now - state.lastAt >= interval * 1000;
+}
+let lastAutoRefreshAt = 0;
+let autoRefreshBusy = false;
+async function tickAutoRefresh() {
+  const seconds = cfg && cfg.inventory ? cfg.inventory.autoRefreshSeconds : 0;
+  const overlayVisible = Boolean(overlayState && overlayState.mode === 'overlay' && overlayState.visible === true);
+  const overlayHidden = Boolean(overlayState && overlayState.mode === 'overlay' && overlayState.visible === false);
+  const due = shouldAutoRefresh({
+    now: Date.now(),
+    lastAt: lastAutoRefreshAt,
+    seconds,
+    online: typeof navigator === 'undefined' || navigator.onLine !== false,
+    overlayVisible,
+    overlayHidden,
+    gameRunning: gameRunningNow,
+    busy: autoRefreshBusy
+  });
+  if (!due) return;
+  if (!inventoryInstance || typeof inventoryInstance.autoRefresh !== 'function') return;
+  autoRefreshBusy = true;
+  lastAutoRefreshAt = Date.now();
+  try {
+    await inventoryInstance.autoRefresh();
+  } catch (error) {
+    // Stiller Abgleich: Fehler nicht in die Oberfläche spülen.
+  } finally {
+    autoRefreshBusy = false;
+  }
+}
+setInterval(tickAutoRefresh, 5000);
+window.addEventListener('online', () => { refreshDataStatusChip(); });
+window.addEventListener('d2-inventory-auto-refreshed', () => { refreshDataStatusChip(); });
+
+// ------------------------------------------------------------
+// „Was ist neu?“ nach einem Update einmalig zeigen
+// ------------------------------------------------------------
+async function maybeShowWhatsNewOnStartup() {
+  try {
+    const info = await api.getAppInfo().catch(() => null);
+    if (!info || !info.version) return;
+    // In Smoke-/Screenshot-Läufen nicht störend öffnen.
+    if (info.automation === true || info.screenshot === true || info.smoke === true) return;
+    const current = String(info.version);
+    const lastSeen = String((cfg.behavior && cfg.behavior.lastSeenVersion) || '').trim();
+    if (lastSeen === current) return;
+    if (lastSeen) {
+      setTimeout(() => {
+        try { openChangelog(); } catch (error) { /* egal */ }
+        // Nach dem Öffnen merken, dass diese Version gesehen wurde.
+        setConfig({ behavior: { lastSeenVersion: current } });
+      }, 700);
+    } else {
+      // Erststart (leer) nur speichern, Update öffnet das Modal einmal.
+      setConfig({ behavior: { lastSeenVersion: current } });
+    }
+  } catch (error) {
+    // optional
+  }
+}
+setTimeout(() => { maybeShowWhatsNewOnStartup(); }, 1500);
+
+// ------------------------------------------------------------
+// „Was ist neu?“ nach Update – Ende
+// ------------------------------------------------------------
 function applyAnimationClass() {
   const anim = (cfg.overlay && cfg.overlay.animation) || 'normal';
   document.body.classList.remove('anim-none', 'anim-fast', 'anim-normal');
@@ -1592,6 +1685,11 @@ function closeTopModal() {
     // Beim Schließen des Test-Fensters die Combo-Aufnahme freigeben,
     // sonst bleiben Tasten dauerhaft geschluckt.
     controller.stopCapture('close');
+    return true;
+  }
+  const controllerHelp = qs('#controllerHelpModal');
+  if (controllerHelp && !controllerHelp.classList.contains('hidden')) {
+    closeControllerHelp();
     return true;
   }
   const help = qs('#helpModal');
@@ -1740,7 +1838,25 @@ function handlePadAction(action, payload) {
   // api.showWindow() das gerade verborgene Overlay wieder, und Klicks
   // treffen unsichtbare UI. Guide-Toggle und L3+R3 laufen weiterhin
   // über controller.js (onToggleOverlay) und bleiben davon unberührt.
-  if (overlayState && overlayState.mode === 'overlay' && overlayState.visible === false) return;
+  if (overlayState && overlayState.mode === 'overlay' && overlayState.visible === false) {
+    // Nicht still bleiben: gedrosselt (max. 1×/60 s) einen System-Hinweis
+    // zeigen. Reines Ausblenden ist ein No-op und löst keinen Hinweis aus.
+    if (action !== 'hide') {
+      const now = Date.now();
+      const lastHint = Number(window.__d2HiddenOverlayHintAt) || 0;
+      if (!lastHint || now - lastHint >= 60000) {
+        window.__d2HiddenOverlayHintAt = now;
+        const english = Boolean(cfg && cfg.appearance && cfg.appearance.uiLanguage === 'en');
+        const hintText = english
+          ? 'Overlay is hidden – press the Guide button to open it.'
+          : 'Overlay ist ausgeblendet – Guide-Taste drücken, um es zu öffnen.';
+        if (!window.__D2_E2E && typeof api.notifyMessage === 'function') {
+          try { Promise.resolve(api.notifyMessage('Destiny 2 Tool', hintText)).catch(() => {}); } catch (error) { /* egal */ }
+        }
+      }
+    }
+    return;
+  }
   if (action === 'hide') {
     api.hideOverlay().catch(() => {});
     return;
@@ -1941,6 +2057,7 @@ function closeHelp() {
 if (qs('#overlayBtn')) qs('#overlayBtn').addEventListener('click', () => api.enterOverlay().catch(() => {}));
 if (qs('#settingsBtn')) qs('#settingsBtn').addEventListener('click', () => settings.open('overlay'));
 if (qs('#helpBtn')) qs('#helpBtn').addEventListener('click', openHelp);
+if (qs('#overlayControllerHelpBtn')) qs('#overlayControllerHelpBtn').addEventListener('click', () => openControllerHelp(() => cfg));
 
 // ------------------------------------------------------------
 // Bild-in-Bild (PiP)
@@ -2336,6 +2453,30 @@ api.onToast((payload) => {
   }));
   toast(payload.message, payload.kind || 'info', 3400, payload.force === true, mapped);
 });
+// Update beim Start gefunden (still, nur Hinweis – kein Download):
+// einmalig dezenter Toast mit „Was ist neu?“ und „Release öffnen“.
+let updateAvailableToastShown = false;
+if (typeof api.onUpdateAvailable === 'function') {
+  api.onUpdateAvailable((payload) => {
+    if (!payload || !payload.latest) return;
+    window.__d2UpdateInfo = { ...payload, updateAvailable: true };
+    if (updateAvailableToastShown) return;
+    updateAvailableToastShown = true;
+    const url = /^https:\/\//i.test(String(payload.url || '')) ? String(payload.url) : '';
+    const actions = [{
+      label: 'Was ist neu?',
+      run: () => { try { openChangelog(); } catch (error) { /* egal */ } }
+    }];
+    if (url) {
+      actions.push({
+        label: 'Release öffnen',
+        run: () => { api.openExternal(url).catch(() => {}); }
+      });
+    }
+    toast(`Neue Version ${payload.latest} verfügbar.`, 'info', 12000, false, actions);
+  });
+}
+
 // Fokuswechsel wurde blockiert (Spiel läuft vermutlich als
 // Administrator): einmalig Neustart als Administrator anbieten.
 if (api.onElevationHint) api.onElevationHint(() => {

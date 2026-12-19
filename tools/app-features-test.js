@@ -50,7 +50,7 @@ check('Bungie-Fehlerhinweise', inventory.includes('bungieErrorHint'));
   const hintStart = inventory.indexOf('function bungieErrorHint(');
   const hintEnd = inventory.indexOf('async function refresh(', hintStart);
   const hintBlock = hintStart >= 0 && hintEnd > hintStart ? inventory.slice(hintStart, hintEnd) : '';
-  const refreshStart = inventory.indexOf('async function refresh(silent)');
+  const refreshStart = inventory.indexOf('async function refresh(silent, options = {})');
   const refreshEnd = inventory.indexOf('function confirmAction(', refreshStart);
   const refreshBlock = refreshStart >= 0 && refreshEnd > refreshStart ? inventory.slice(refreshStart, refreshEnd) : '';
   check('Poststelle-Drop nutzt Pull-Pfad statt TransferItem',
@@ -247,7 +247,7 @@ check('Guide-Toggle hat reine Sicherheitsfunktion',
   // keine Aktionen auslösen – sonst holt api.showWindow() das Overlay
   // zurück und Klicks treffen unsichtbare UI.
   const padStart = app.indexOf('function handlePadAction(');
-  const padGuard = app.indexOf("if (overlayState && overlayState.mode === 'overlay' && overlayState.visible === false) return;", padStart);
+  const padGuard = app.indexOf("if (overlayState && overlayState.mode === 'overlay' && overlayState.visible === false) {", padStart);
   const padUpdate = app.indexOf('settings.updatePadAction', padStart);
   const padHide = app.indexOf("if (action === 'hide')", padStart);
   check('Verstecktes Overlay blockiert Controller-Aktionen',
@@ -358,6 +358,182 @@ check('Destiny-2-Beenden vollständig entfernt', !/quitGame|game:quit|overlayQui
 check('Händler-Verfügbarkeit erklärt', tools.includes('dim-vendors-hint') && tools.includes('Xûr erscheint Freitag bis Dienstag'));
 check('Inventar nutzt Fenster-/Chunk-Rendering', inventory.includes('chunkedLists') && inventory.includes('content-visibility: auto') && inventory.includes('data-inv-chunk'));
 check('README nennt neue Features', readme.includes('Command Palette') && readme.includes('Auto-Checkliste') && readme.includes('Multi-Build-Ziele'));
+
+// 1.20.0: „Was ist neu?“, Fremd-Fokus-Auto-Hide, Auto-Abgleich, Update-Hinweis
+check('Was ist neu: Config-Schlüssel und Normalisierung',
+  config.includes("lastSeenVersion: ''") &&
+  config.includes('merged.behavior.lastSeenVersion = String(merged.behavior.lastSeenVersion'));
+check('Was ist neu: Startvergleich und Changelog-Öffnung',
+  app.includes('maybeShowWhatsNewOnStartup') &&
+  app.includes('api.getAppInfo()') &&
+  app.includes("cfg.behavior && cfg.behavior.lastSeenVersion") &&
+  app.includes("setConfig({ behavior: { lastSeenVersion: current } })") &&
+  app.includes('openChangelog()') &&
+  app.includes('info.automation === true') &&
+  main.includes('automation: SMOKE || SCREENSHOT'));
+check('Auto-Hide bei Fremd-Fokus: Config und Einstellungen',
+  config.includes('hideOnForeignFocus: false') &&
+  config.includes('merged.overlay.hideOnForeignFocus = merged.overlay.hideOnForeignFocus === true') &&
+  index.includes('overlayHideOnForeignFocus') &&
+  index.includes('Overlay ausblenden, wenn ein anderes Programm im Vordergrund ist') &&
+  index.includes('Kehrt zurück, sobald Destiny 2 wieder aktiv ist.') &&
+  settings.includes('overlayHideOnForeignFocus') &&
+  settings.includes("setConfig({ overlay: { hideOnForeignFocus:"));
+check('Auto-Hide: Erkennung, Cache und Wiederherstellung',
+  main.includes('function checkForegroundInfo()') &&
+  main.includes('FOREGROUND_CACHE_MS = 2000') &&
+  main.includes('isForeign: !isOwn && !isDestiny') &&
+  main.includes('function autoHideOverlayOnForeignFocus(') &&
+  main.includes('function restoreAutoHiddenOverlay(') &&
+  main.includes('if (overlayVisible && info.isForeign)') &&
+  main.includes('if (overlayAutoHidden && info.isDestiny)') &&
+  main.includes('overlayAutoHidden = false;') &&
+  main.includes('autoHidden: overlayAutoHidden') &&
+  main.includes('restoreAutoHiddenOverlay(\'option-aus\')'));
+check('Auto-Hide: kein Konflikt mit Fokus-Guard',
+  main.includes('if (!overlayFocusAllowed()) {') &&
+  main.includes("return Boolean(win) && !win.isDestroyed() && mode === 'overlay' && overlayVisible && !clickThrough;") &&
+  main.indexOf('autoHideOverlayOnForeignFocus(info)') < main.indexOf('logInfo(\'Fokus: Overlay hat Fokus verloren, hole ihn zurück\'') &&
+  main.includes('const shouldWatch = overlayVisible || overlayAutoHidden;'));
+check('Auto-Abgleich: Config-Schlüssel und Clamp',
+  config.includes('autoRefreshSeconds: 0') &&
+  config.includes('Math.max(30, Math.min(600, autoRefreshSeconds))') &&
+  index.includes('inventoryAutoRefresh') &&
+  index.includes('Automatisch aktualisieren') &&
+  settings.includes('inventoryAutoRefresh') &&
+  settings.includes("setConfig({ inventory: { autoRefreshSeconds:"));
+check('Auto-Abgleich: Timer-Gate, Pause und Schutz',
+  app.includes('function autoRefreshIntervalSeconds(') &&
+  app.includes('MIN_AUTO_REFRESH_SECONDS = 30') &&
+  app.includes('function shouldAutoRefresh(state)') &&
+  app.includes('state.online === false') &&
+  app.includes('state.overlayHidden') &&
+  app.includes('busy: autoRefreshBusy') &&
+  app.includes('overlayState.mode === \'overlay\' && overlayState.visible === true') &&
+  app.includes('overlayState.mode === \'overlay\' && overlayState.visible === false') &&
+  app.includes('gameRunning: gameRunningNow') &&
+  app.includes('inventoryInstance.autoRefresh()') &&
+  app.includes('api.onOverlayState') &&
+  inventory.includes('autoRefresh: () => refresh(true, { auto: true })') &&
+  inventory.includes('if (auto && !data) return;') &&
+  inventory.includes('if (loading) return;') &&
+  inventory.includes('const auto = Boolean(options && options.auto)') &&
+  inventory.includes('if (!auto) {') &&
+  inventory.includes('previousPostmasterIds') &&
+  inventory.includes('neue Poststellen-Items'));
+check('Update-Hinweis: Start-Check-Gating und Event',
+  config.includes('updateCheckOnStart: true') &&
+  config.includes('merged.behavior.updateCheckOnStart = merged.behavior.updateCheckOnStart !== false') &&
+  read('electron/update-check.js').includes('function shouldRunStartupUpdateCheck(') &&
+  read('electron/update-check.js').includes('function startupUpdatePayload(') &&
+  read('electron/update-check.js').includes('function isAutomatedRun(') &&
+  main.includes('function maybeCheckUpdateOnStartup()') &&
+  main.includes("send('app:update-available', payload)") &&
+  main.includes('automated: SMOKE || SCREENSHOT') &&
+  preload.includes("onUpdateAvailable: (callback) => subscribe('app:update-available', callback)") &&
+  !main.includes('autoUpdater') &&
+  !read('electron/update-check.js').includes('createWriteStream'));
+check('Update-Hinweis: Toast und Einstellungen',
+  app.includes("api.onUpdateAvailable(") &&
+  app.includes("label: 'Was ist neu?'") &&
+  app.includes("label: 'Release öffnen'") &&
+  app.includes("toast(`Neue Version ${payload.latest} verfügbar.`") &&
+  settings.includes('whatsNewUpdateBtn') &&
+  settings.includes('syncUpdateUi') &&
+  settings.includes('updateCheckOnStart') &&
+  settings.includes("openChangelog()") &&
+  index.includes('whatsNewUpdateBtn') &&
+  index.includes('updateCheckOnStart') &&
+  index.includes('Beim Start nach Updates suchen'));
+
+// 1.20.0 Teil 2: Fortschritt/Abbrechen, Verlauf, Aufräumen, Controller-Hilfe
+const uiSource = read('renderer/js/ui.js');
+const controllerHelp = read('renderer/js/controller-help.js');
+const palette = read('renderer/js/palette.js');
+check('Fortschritts-UI wiederverwendbar exportiert',
+  uiSource.includes('export function openProgressDialog(') &&
+  uiSource.includes('data-progress-cancel') &&
+  uiSource.includes('data-progress-count') &&
+  uiSource.includes('role="progressbar"') &&
+  uiSource.includes('aria-live="polite"'));
+check('Fortschritt in Poststelle, Batch und Loadout-Queue',
+  inventory.includes('openProgressDialog({') &&
+  inventory.includes("title: 'Poststelle einsammeln'") &&
+  inventory.includes("title: 'Loadout-Warteschlange'") &&
+  inventory.includes('Poststelle — ${done}/${list.length} eingesammelt${cancelled ? \' (abgebrochen)\' : \'\'}') &&
+  inventory.includes('pullPostmasterRunning') &&
+  inventory.includes('lockPullButtons(true)') &&
+  inventory.includes('lockPullButtons(false)') &&
+  inventory.includes('bulkDelay(350)') &&
+  inventory.includes('runTransferBatch(moves, options = {})') &&
+  inventory.includes("title: 'Duplikate → Tresor'") &&
+  inventory.includes('${cancelled ? \' (abgebrochen)\' : \'\'}') &&
+  inventory.includes('return { okCount, failed, cancelled };') &&
+  inventory.includes("activeProgressDialog.requestCancel()") &&
+  inventory.includes('onCancel: () => {') &&
+  inventory.includes('loadoutQueuePaused = true;'));
+check('Verlauf: Undo-Stack und Aufzeichnung einmalig',
+  inventory.includes('const actionHistory = []') &&
+  inventory.includes('ACTION_HISTORY_LIMIT = 25') &&
+  inventory.includes('function recordHistory(') &&
+  inventory.includes('function undoHistoryEntry(') &&
+  inventory.includes('async function undoAllHistory()') &&
+  inventory.includes('{ undoable: false, record: false }') &&
+  inventory.includes('undoHistoryEntry(historyEntry)') &&
+  inventory.includes('historyEntry = (options.record !== false') &&
+  inventory.includes("kind: 'transfer'") &&
+  inventory.includes("kind: 'equip'") &&
+  inventory.includes("direction: toVault ? '→ Tresor' : '→ Charakter'") &&
+  inventory.includes('runTransferBatch(failed, { title })'));
+check('Verlauf: UI, Zähler und Modal',
+  index.includes('inventoryHistoryBtn') &&
+  index.includes('inventoryHistoryCount') &&
+  inventory.includes('function openHistoryModal()') &&
+  inventory.includes('Alle rückgängig') &&
+  inventory.includes('Rückgängig gemacht') &&
+  inventory.includes('data-history-undo') &&
+  inventory.includes('data-history-undo-all') &&
+  inventory.includes('updateHistoryUi()'));
+check('Aufräumen: Modal, Regeln und Batch-Anbindung',
+  index.includes('inventoryCleanupBtn') &&
+  inventory.includes('function openCleanupModal()') &&
+  inventory.includes('cleanupCandidatesFor(characterId, rules)') &&
+  inventory.includes("data-cleanup-rule=\"godroll\"") &&
+  inventory.includes("data-cleanup-rule=\"champions\"") &&
+  inventory.includes("data-cleanup-rule=\"notes\"") &&
+  inventory.includes('data-cleanup-min-power') &&
+  inventory.includes('cleanupHasAnyNotes()') &&
+  inventory.includes('championTypes(item).length > 0') &&
+  inventory.includes('item.godRoll') &&
+  inventory.includes('data-cleanup-confirm') &&
+  inventory.includes('Items → Tresor') &&
+  inventory.includes("runTransferBatch(moves, { title: 'Beutetasche aufräumen' })") &&
+  inventory.includes('Keine Kandidaten'));
+check('Controller-Hilfe: dynamisch aus Bindings',
+  fs.existsSync(path.join(ROOT, 'renderer', 'js', 'controller-help.js')) &&
+  controllerHelp.includes('export function openControllerHelp(') &&
+  controllerHelp.includes('config.gamepad') &&
+  controllerHelp.includes('bindings[key]') &&
+  controllerHelp.includes('Guide') &&
+  controllerHelp.includes('Overlay umschalten') &&
+  controllerHelp.includes('Einstellungen öffnen') &&
+  controllerHelp.includes('combo') &&
+  controllerHelp.includes('nur bei sichtbarem Overlay') &&
+  app.includes("openControllerHelp(() => cfg)") &&
+  app.includes("label: 'Controller-Hilfe'") &&
+  palette.includes('Controller-Hilfe') &&
+  index.includes('overlayControllerHelpBtn') &&
+  app.includes("qs('#overlayControllerHelpBtn')"));
+check('Verdecktes Overlay: gedrosselter Hinweis-IPC',
+  app.includes('__d2HiddenOverlayHintAt') &&
+  app.includes('>= 60000') &&
+  app.includes('action !== \'hide\'') &&
+  app.includes("typeof api.notifyMessage === 'function'") &&
+  app.includes('Overlay ist ausgeblendet – Guide-Taste drücken, um es zu öffnen.') &&
+  app.includes('Overlay is hidden – press the Guide button to open it.') &&
+  preload.includes('notifyMessage') &&
+  main.includes("ipcMain.handle('notify:message'") &&
+  main.includes('if (SMOKE || SCREENSHOT) return { ok: true, skipped: true };'));
 
 if (failures) {
   console.error(`\n${failures} von ${checks} Prüfungen fehlgeschlagen.`);

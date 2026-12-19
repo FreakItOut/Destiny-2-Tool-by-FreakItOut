@@ -27,6 +27,9 @@ const DEFAULTS = {
     // Vollbild-Overlay: voller Monitor (bounds statt workArea,
     // bedeckt die Taskleiste). Gilt beim nächsten Öffnen.
     fullscreen: false,
+    // Overlay vorübergehend ausblenden, solange ein anderes Programm
+    // (inkl. Taskleiste/Startmenü) im Vordergrund ist.
+    hideOnForeignFocus: false,
     opacity: 0.96,
     monitor: 0,
     anchor: 'center',
@@ -252,7 +255,16 @@ const DEFAULTS = {
     showBindingHud: false,
     // Beim Start die native Dashboard-Seite zeigen statt der zuletzt
     // genutzten Webseite (ein Klick auf eine Kategorie lädt die Seite).
-    startOnDashboard: true
+    startOnDashboard: true,
+    // Zuletzt gesehene App-Version für „Was ist neu?“ nach einem Update.
+    lastSeenVersion: '',
+    // Beim Start einmalig still nach einer neueren Version suchen.
+    updateCheckOnStart: true
+  },
+  // Inventar/Overlay: Automatischer Abgleich im Hintergrund.
+  // 0 = aus, sonst 30–600 Sekunden.
+  inventory: {
+    autoRefreshSeconds: 0
   },
   web: {
     // Inaktive Seiten nach X Minuten entladen (0 = nie).
@@ -661,6 +673,7 @@ function normalize(raw) {
   merged.overlay.scale = Math.round(clamp(merged.overlay.scale, 0.8, 1.4, DEFAULTS.overlay.scale) * 100) / 100;
   merged.overlay.compact = merged.overlay.compact === true;
   merged.overlay.fullscreen = merged.overlay.fullscreen === true;
+  merged.overlay.hideOnForeignFocus = merged.overlay.hideOnForeignFocus === true;
   merged.overlay.margin = Math.round(clamp(merged.overlay.margin, 0, 200, DEFAULTS.overlay.margin));
   if (!isPlainObject(merged.overlay.layouts)) merged.overlay.layouts = {};
   for (const [key, layout] of Object.entries(merged.overlay.layouts)) {
@@ -998,6 +1011,8 @@ function normalize(raw) {
   merged.behavior.lowPower = merged.behavior.lowPower === true;
   merged.behavior.showBindingHud = merged.behavior.showBindingHud === true;
   merged.behavior.startOnDashboard = merged.behavior.startOnDashboard !== false;
+  merged.behavior.lastSeenVersion = String(merged.behavior.lastSeenVersion || '').trim().slice(0, 40);
+  merged.behavior.updateCheckOnStart = merged.behavior.updateCheckOnStart !== false;
   merged.behavior.globalSiteHotkeys = merged.behavior.globalSiteHotkeys === true;
   const ctAutoReset = Math.round(Number(merged.behavior.clickThroughAutoReset) || 0);
   merged.behavior.clickThroughAutoReset = Number.isFinite(ctAutoReset) ? Math.max(0, Math.min(30, ctAutoReset)) : 0;
@@ -1006,6 +1021,15 @@ function normalize(raw) {
   merged.behavior.quietUntil = Number.isFinite(quietUntil) && quietUntil > 0
     ? Math.min(quietUntil, Date.now() + 24 * 60 * 60 * 1000)
     : 0;
+
+  // Optionaler Auto-Abgleich im Overlay: 0 = aus, sonst 30–600 s.
+  if (!isPlainObject(merged.inventory)) merged.inventory = { autoRefreshSeconds: 0 };
+  const autoRefreshSeconds = Math.round(Number(merged.inventory.autoRefreshSeconds) || 0);
+  merged.inventory = {
+    autoRefreshSeconds: Number.isFinite(autoRefreshSeconds) && autoRefreshSeconds > 0
+      ? Math.max(30, Math.min(600, autoRefreshSeconds))
+      : 0
+  };
 
   merged.customSites = sanitizeCustomSites(merged.customSites);
   if (!Array.isArray(merged.favorites)) merged.favorites = [];

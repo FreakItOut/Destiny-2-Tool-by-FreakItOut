@@ -1,10 +1,10 @@
 // In-App-Changelog: kurze Liste der letzten Änderungen.
 const ENTRIES = [
-  ['Dashboard & Werkzeuge entlastet', 'Weniger sichtbare Karten, aufklappbare Bereiche, Kartenfilter und Fokusmodus.'],
-  ['Session-Ziele & Wochenrückblick', 'Ziele setzen, Fortschritt verfolgen und die Woche zusammenfassen.'],
-  ['Backup-Diff & Teil-Restore', 'Backups vergleichen und einzelne Bereiche zurückspielen.'],
-  ['Clipboard-Import & Teilen-Code', 'DIM-Links und geteilte Loadouts direkt aus der Zwischenablage.'],
-  ['Händler-Historie & Drift-Wächter', 'Neue Angebote und abweichende Loadouts sofort sehen.']
+  ['Was ist neu? & Update-Hinweis', 'Nach einem Update die Neuerungen sehen; optionaler Start-Check mit Hinweis und „Was ist neu?“-Link.'],
+  ['Overlay & Auto-Abgleich', 'Overlay blendet bei anderen Programmen aus und kehrt zu Destiny 2 zurück; optionaler Inventar-Abgleich im Hintergrund.'],
+  ['Fortschritt & Abbrechen', 'Poststelle einsammeln, Duplikate → Tresor und Loadout-Warteschlange mit X/N und Abbrechen-Button.'],
+  ['Verlauf & Aufräumen', 'Die letzten 25 Transfers/Equips rückgängig machen; Beutetasche regelbasiert mit Vorschau aufräumen.'],
+  ['Controller-Kurzhilfe', 'Aktuelle Belegung als Cheat-Sheet in der Overlay-Leiste und Befehlspalette.']
 ];
 
 export function openChangelog() {

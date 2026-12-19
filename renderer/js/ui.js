@@ -368,6 +368,121 @@ export function modalClose(modal) {
   }
 }
 
+// Wiederverwendbarer Fortschritts-Dialog für längere Sammelaktionen.
+// Zeigt Titel, „X / N“, aktuelles Item, Fortschrittsbalken und einen
+// Abbrechen-Knopf. „Abbrechen“ setzt nur ein Flag – der Aufrufer beendet
+// seinen aktuellen Schritt sauber und prüft isCancelled().
+export function openProgressDialog(options = {}) {
+  const {
+    title = 'Fortschritt',
+    total = 0,
+    done = 0,
+    current = '',
+    cancelLabel = 'Abbrechen',
+    onCancel
+  } = options || {};
+  if (typeof document === 'undefined' || !document.body) {
+    const stub = {
+      update() {},
+      requestCancel() {},
+      isCancelled: () => false,
+      isOpen: () => false,
+      close() {}
+    };
+    return stub;
+  }
+  const modal = document.createElement('div');
+  modal.className = 'modal inv-progress-modal';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.setAttribute('aria-labelledby', 'invProgressTitle');
+  modal.innerHTML = `<div class="modal-card inv-progress-card" role="document">
+    <header class="inv-progress-head">
+      <h3 id="invProgressTitle" data-progress-title></h3>
+      <span class="inv-progress-count" data-progress-count aria-live="polite">0 / 0</span>
+    </header>
+    <p class="inv-progress-current" data-progress-current></p>
+    <div class="inv-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" data-progress-bar><span></span></div>
+    <p class="inv-progress-status" data-progress-status aria-live="polite"></p>
+    <div class="inv-progress-actions">
+      <button type="button" class="btn ghost" data-progress-cancel>${escapeHtml(cancelLabel)}</button>
+    </div>
+  </div>`;
+  document.body.appendChild(modal);
+
+  let state = {
+    title: String(title || 'Fortschritt'),
+    total: Math.max(0, Math.round(Number(total) || 0)),
+    done: Math.max(0, Math.round(Number(done) || 0)),
+    current: String(current || '')
+  };
+  let cancelRequested = false;
+  let closed = false;
+  const titleEl = modal.querySelector('[data-progress-title]');
+  const countEl = modal.querySelector('[data-progress-count]');
+  const currentEl = modal.querySelector('[data-progress-current]');
+  const barEl = modal.querySelector('[data-progress-bar]');
+  const statusEl = modal.querySelector('[data-progress-status]');
+  const cancelBtn = /** @type {any} */ (modal.querySelector('[data-progress-cancel]'));
+
+  function render() {
+    if (titleEl) titleEl.textContent = state.title;
+    if (countEl) countEl.textContent = `${state.done} / ${state.total}`;
+    if (currentEl) currentEl.textContent = state.current ? `Aktuell: ${state.current}` : '';
+    if (barEl) {
+      barEl.setAttribute('aria-valuemax', String(state.total));
+      barEl.setAttribute('aria-valuenow', String(Math.min(state.done, state.total)));
+      const fill = barEl.querySelector('span');
+      if (fill) fill.style.width = `${state.total > 0 ? Math.min(100, Math.max(0, (state.done / state.total) * 100)) : 0}%`;
+    }
+    if (statusEl) statusEl.textContent = cancelRequested ? 'Bricht nach dem aktuellen Schritt ab …' : '';
+    if (cancelBtn) cancelBtn.disabled = cancelRequested;
+  }
+
+  function requestCancel() {
+    if (closed || cancelRequested) return;
+    cancelRequested = true;
+    render();
+    try { if (typeof onCancel === 'function') onCancel(); } catch (error) { /* egal */ }
+  }
+
+  if (cancelBtn) cancelBtn.addEventListener('click', (event) => {
+    event.preventDefault();
+    requestCancel();
+  });
+  const onKey = (event) => {
+    if (event.key !== 'Escape' || closed) return;
+    event.preventDefault();
+    event.stopPropagation();
+    requestCancel();
+  };
+  document.addEventListener('keydown', onKey, true);
+  modalOpen(modal);
+  render();
+
+  return {
+    element: modal,
+    update(next = {}) {
+      if (closed) return;
+      if (next.title != null) state.title = String(next.title);
+      if (next.total != null) state.total = Math.max(0, Math.round(Number(next.total) || 0));
+      if (next.done != null) state.done = Math.max(0, Math.round(Number(next.done) || 0));
+      if (next.current != null) state.current = String(next.current || '');
+      render();
+    },
+    requestCancel,
+    isCancelled: () => cancelRequested,
+    isOpen: () => !closed,
+    close() {
+      if (closed) return;
+      closed = true;
+      document.removeEventListener('keydown', onKey, true);
+      modalClose(modal);
+      if (modal.parentNode) modal.parentNode.removeChild(modal);
+    }
+  };
+}
+
 export function debounce(fn, wait) {
   let timer = 0;
   return (...args) => {

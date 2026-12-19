@@ -1,0 +1,55 @@
+name: Visual Snapshots
+
+on:
+  pull_request:
+    paths:
+      - 'renderer/**'
+      - 'electron/**'
+      - 'tools/e2e/**'
+      - 'tools/e2e/visual/**'
+      - 'tools/dialog-visual-test.js'
+      - 'tools/page-visual-test.js'
+      - 'tools/visual-test.js'
+      - 'tools/tv-mode-test.js'
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visual-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  visual:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Installieren
+        run: npm ci
+
+      - name: Stream-Deck-Abhängigkeiten
+        run: npm install --prefix streamdeck/com.freakitout.d2tool.sdPlugin --no-audit --no-fund
+
+      - name: Dialog-Snapshots
+        run: npm run test:dialogs
+
+      - name: Seiten-Snapshots
+        run: npm run test:pages
+
+      - name: TV-Modus
+        run: npm run test:tv
+
+      - name: Visuell/Perf
+        run: npm run test:visual
