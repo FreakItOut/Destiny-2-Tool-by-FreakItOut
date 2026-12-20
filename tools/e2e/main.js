@@ -24,7 +24,9 @@ app.disableHardwareAcceleration();
 // Nur für die Screenshot-/Audit-Pfade (INV_SCREENSHOT, INV_PAGE_SHOTS,
 // INV_DIALOG_SHOTS, INV_TV_AUDIT, INV_TV_PROBE) aktiv. Normale E2E-Läufe
 // (INVTEST) bleiben bei der echten Uhr und der echten Fenstergröße, damit
-// zeitabhängige Prüfungen unverändert laufen.
+// zeitabhängige Prüfungen unverändert laufen. INV_FAIL_SHOT bleibt im
+// normalen E2E-Pfad ebenfalls unverändert; die Fehleraufnahme wird nur
+// während der Aufnahme auf die feste Inhaltsgröße emuliert.
 // Fester Device-Scale-Faktor 1: unabhängig von der DPI-Skalierung des
 // Hosts (z. B. 125 %/150 % lokal vs. 100 % auf einem CI-Runner).
 const VISUAL_CAPTURE = Boolean(process.env.INV_SCREENSHOT || process.env.INV_PAGE_SHOTS || process.env.INV_DIALOG_SHOTS);
@@ -110,6 +112,60 @@ async function freezeClock(win) {
   log('frozen-clock ' + FROZEN_NOW_ISO);
 }
 
+// Offscreen-Fenster haben kein natives OS-Fenster, das beim show() den
+// Dokumentfokus erhält. Ohne Dokumentfokus lösen fokussierte Elemente
+// (z. B. Picker-Ziele im TV-Probe) keine focusin-Events aus. Deshalb im
+// deterministischen Pfad explizit WebContents-Fokus setzen.
+function showForCapture(win) {
+  win.show();
+  if (!DETERMINISTIC_DISPLAY) return;
+  try {
+    win.focus();
+    win.webContents.focus();
+  } catch (error) {
+    log('focus-fehler ' + (error && error.message));
+  }
+}
+
+// Aufnahme mit fester Inhaltsgröße (1384×835): Im deterministischen Pfad
+// ist das Fenster bereits ein Offscreen-Fenster dieser Größe. Für eine
+// Fehleraufnahme im normalen E2E-Pfad (INV_FAIL_SHOT) wird die Darstellung
+// nur für den Screenshot per DevTools-Emulation auf dieselbe Größe
+// gebracht, sodass das echte Fenster und der E2E-Lauf unverändert bleiben.
+async function captureFixedSize(win, label) {
+  if (DETERMINISTIC_DISPLAY) return win.webContents.capturePage();
+  const debuggerApi = win.webContents.debugger;
+  let attached = false;
+  let weAttached = false;
+  try {
+    try {
+      debuggerApi.attach('1.3');
+      weAttached = true;
+    } catch (error) {
+      if (!debuggerApi.isAttached()) throw error;
+    }
+    attached = debuggerApi.isAttached();
+    await debuggerApi.sendCommand('Emulation.setDeviceMetricsOverride', {
+      width: VISUAL_CONTENT_WIDTH,
+      height: VISUAL_CONTENT_HEIGHT,
+      deviceScaleFactor: 1,
+      mobile: false
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return await win.webContents.capturePage();
+  } catch (error) {
+    log((label || 'capture') + '-emulationsfehler ' + (error && error.message));
+    return await win.webContents.capturePage();
+  } finally {
+    if (attached) {
+      try { await debuggerApi.sendCommand('Emulation.clearDeviceMetricsOverride'); } catch (error) { /* egal */ }
+      if (weAttached) {
+        try { debuggerApi.detach(); } catch (error) { /* egal */ }
+      }
+    }
+  }
+}
+
 // Zeichnet die aktive Werkzeugseite mit eingefrorener Uhr neu (setzt
 // "Stand hh:mm", Reset-/Daily-Timer und Relativzeiten zurück) und
 // berechnet im Builds-Ansicht den Rüstungs-Picker neu, damit auch
@@ -151,13 +207,16 @@ app.whenReady().then(() => {
   const screenBounds = (rightScreen && rightScreen.bounds) || { x: 0, y: 0, width: 1400, height: 900 };
   const windowOptions = DETERMINISTIC_DISPLAY
     ? {
-        x: Math.round(screenBounds.x + 20),
-        y: Math.round(screenBounds.y + 20),
+        // Offscreen-Fenster (OSR) ist nicht an die Display-/Arbeitsfläche
+        // des Hosts gebunden und wird nicht auf die Tracking-Größe eines
+        // kleinen virtuellen Runners (z. B. 1024×768) begrenzt.
+        // Keine x/y-Ableitung aus screenBounds: die Snapshot-Ausgabe hängt
+        // weder von Bildschirmgröße noch -position ab.
         useContentSize: true,
         width: VISUAL_CONTENT_WIDTH,
         height: VISUAL_CONTENT_HEIGHT,
         show: false,
-        webPreferences: { contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
+        webPreferences: { offscreen: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
       }
     : {
         x: Math.round(screenBounds.x + 20),
@@ -216,7 +275,7 @@ app.whenReady().then(() => {
   }
   if (process.env.INV_SCREENSHOT) {
     try {
-      win.show();
+      showForCapture(win);
       await new Promise((resolve) => setTimeout(resolve, 700));
       const image = await win.webContents.capturePage();
       fs.writeFileSync(process.env.INV_SCREENSHOT, image.toPNG());
@@ -229,7 +288,7 @@ app.whenReady().then(() => {
     try {
       const dir = process.env.INV_PAGE_SHOTS;
       fs.mkdirSync(dir, { recursive: true });
-      win.show();
+      showForCapture(win);
       await win.webContents.executeJavaScript("document.querySelector('#inventoryBtn')?.click(); true").catch(() => {});
       await new Promise((resolve) => setTimeout(resolve, 600));
       // Reste aus dem E2E-Lauf (Popup, Tooltip, Toast) entfernen, damit
@@ -300,7 +359,7 @@ app.whenReady().then(() => {
     try {
       const dir = process.env.INV_DIALOG_SHOTS;
       fs.mkdirSync(dir, { recursive: true });
-      win.show();
+      showForCapture(win);
       await win.webContents.executeJavaScript("document.querySelector('#inventoryBtn')?.click(); true").catch(() => {});
       await new Promise((resolve) => setTimeout(resolve, 700));
       const shot = async (name) => {
@@ -324,7 +383,7 @@ app.whenReady().then(() => {
   }
   if (process.env.INV_TV_AUDIT && result && result.ok) {
     try {
-      win.show();
+      showForCapture(win);
       await win.webContents.executeJavaScript("document.querySelector('#inventoryBtn')?.click(); document.querySelectorAll('.inv-popup-close').forEach((b) => b.click()); document.body.classList.add('tv-mode'); document.body.style.zoom = '1.25'; document.body.style.setProperty('--ui-zoom', '1.25'); true").catch(() => {});
       await new Promise((resolve) => setTimeout(resolve, 900));
       const audit = [];
@@ -425,7 +484,7 @@ app.whenReady().then(() => {
   }
   if (process.env.INV_TV_PROBE && result && result.ok) {
     try {
-      win.show();
+      showForCapture(win);
       const probe = await win.webContents.executeJavaScript(`(async () => {
         const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         document.querySelector('#inventoryBtn')?.click();
@@ -468,9 +527,9 @@ app.whenReady().then(() => {
   // Bei Fehlschlag ein Bildschirmfoto für die Fehlersuche ablegen.
   if (!(result && result.ok) && process.env.INV_FAIL_SHOT) {
     try {
-      win.show();
+      showForCapture(win);
       await new Promise((resolve) => setTimeout(resolve, 400));
-      const image = await win.webContents.capturePage();
+      const image = await captureFixedSize(win, 'fail-shot');
       fs.writeFileSync(process.env.INV_FAIL_SHOT, image.toPNG());
       log('fail-shot ' + process.env.INV_FAIL_SHOT);
     } catch (error) {
