@@ -14,6 +14,8 @@ const ROOT = path.resolve(__dirname, '..');
 const HARNESS = path.join(__dirname, 'e2e');
 const TOLERANCE = 0.04;
 const UPDATE = process.env.D2_UPDATE_BASELINES === '1';
+const EXPECTED_WIDTH = 1384;
+const EXPECTED_HEIGHT = 835;
 const NAMES = ['popup', 'loadouts'];
 const ELECTRON = process.execPath;
 
@@ -58,18 +60,31 @@ function runOne({ label, root }) {
 }
 
 function compare(baseline, shot) {
+  const b = nativeImage.createFromPath(shot);
+  if (b.isEmpty()) return { ratio: 1, error: 'Bild nicht lesbar' };
+  const shotSize = b.getSize();
+  if (shotSize.width !== EXPECTED_WIDTH || shotSize.height !== EXPECTED_HEIGHT) {
+    return { ratio: 1, error: `Größe geändert (erwartet ${EXPECTED_WIDTH}x${EXPECTED_HEIGHT}, erhalten ${shotSize.width}x${shotSize.height})` };
+  }
   if (UPDATE) {
     fs.mkdirSync(path.dirname(baseline), { recursive: true });
     fs.copyFileSync(shot, baseline);
     return { ratio: 0, updated: true };
   }
-  if (!fs.existsSync(baseline)) { fs.copyFileSync(shot, baseline); return { ratio: 0, created: true }; }
+  if (!fs.existsSync(baseline)) {
+    fs.mkdirSync(path.dirname(baseline), { recursive: true });
+    fs.copyFileSync(shot, baseline);
+    return { ratio: 0, created: true };
+  }
   const a = nativeImage.createFromPath(baseline);
-  const b = nativeImage.createFromPath(shot);
-  if (a.isEmpty() || b.isEmpty()) return { ratio: 1, error: 'Bild nicht lesbar' };
+  if (a.isEmpty()) return { ratio: 1, error: 'Bild nicht lesbar' };
+  const baseSize = a.getSize();
+  if (baseSize.width !== shotSize.width || baseSize.height !== shotSize.height) {
+    return { ratio: 1, error: `Größe geändert (erwartet ${EXPECTED_WIDTH}x${EXPECTED_HEIGHT}, Baseline ${baseSize.width}x${baseSize.height}, erhalten ${shotSize.width}x${shotSize.height})` };
+  }
   const left = a.getBitmap();
   const right = b.getBitmap();
-  if (left.length !== right.length) return { ratio: 1, error: 'Größe geändert' };
+  if (left.length !== right.length) return { ratio: 1, error: `Größe geändert (erwartet ${EXPECTED_WIDTH}x${EXPECTED_HEIGHT}, erhalten ${shotSize.width}x${shotSize.height})` };
   let changed = 0;
   for (let i = 0; i < left.length; i += 1) if (left[i] !== right[i]) changed += 1;
   return { ratio: changed / left.length };

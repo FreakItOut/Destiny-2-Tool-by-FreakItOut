@@ -15,6 +15,8 @@ const ROOT = path.resolve(__dirname, '..');
 const HARNESS = path.join(__dirname, 'e2e');
 const TOLERANCE = 0.04;
 const UPDATE = process.env.D2_UPDATE_BASELINES === '1';
+const EXPECTED_WIDTH = 1384;
+const EXPECTED_HEIGHT = 835;
 const VIEWS = ['overview', 'builds', 'week', 'collection', 'vendor', 'dashboard', 'settings', 'hud'];
 const ELECTRON = process.execPath;
 
@@ -58,6 +60,12 @@ function runOne({ label, root }) {
 }
 
 function compareImages(baselinePath, shotPath) {
+  const shot = nativeImage.createFromPath(shotPath);
+  if (shot.isEmpty()) return { ratio: 1, error: 'Bild nicht lesbar' };
+  const shotSize = shot.getSize();
+  if (shotSize.width !== EXPECTED_WIDTH || shotSize.height !== EXPECTED_HEIGHT) {
+    return { ratio: 1, error: `Größe geändert (erwartet ${EXPECTED_WIDTH}x${EXPECTED_HEIGHT}, erhalten ${shotSize.width}x${shotSize.height})` };
+  }
   if (UPDATE) {
     fs.mkdirSync(path.dirname(baselinePath), { recursive: true });
     fs.copyFileSync(shotPath, baselinePath);
@@ -69,11 +77,14 @@ function compareImages(baselinePath, shotPath) {
     return { ratio: 0, baseline: true };
   }
   const baseline = nativeImage.createFromPath(baselinePath);
-  const shot = nativeImage.createFromPath(shotPath);
-  if (baseline.isEmpty() || shot.isEmpty()) return { ratio: 1, error: 'Bild nicht lesbar' };
+  if (baseline.isEmpty()) return { ratio: 1, error: 'Bild nicht lesbar' };
+  const baseSize = baseline.getSize();
+  if (baseSize.width !== shotSize.width || baseSize.height !== shotSize.height) {
+    return { ratio: 1, error: `Größe geändert (erwartet ${EXPECTED_WIDTH}x${EXPECTED_HEIGHT}, Baseline ${baseSize.width}x${baseSize.height}, erhalten ${shotSize.width}x${shotSize.height})` };
+  }
   const a = baseline.getBitmap();
   const b = shot.getBitmap();
-  if (a.length !== b.length) return { ratio: 1, error: 'Größe geändert' };
+  if (a.length !== b.length) return { ratio: 1, error: `Größe geändert (erwartet ${EXPECTED_WIDTH}x${EXPECTED_HEIGHT}, erhalten ${shotSize.width}x${shotSize.height})` };
   let changed = 0;
   for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) changed += 1;
   return { ratio: changed / a.length };

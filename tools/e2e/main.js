@@ -127,13 +127,70 @@ function showForCapture(win) {
   }
 }
 
-// Aufnahme mit fester Inhaltsgröße (1384×835): Im deterministischen Pfad
-// ist das Fenster bereits ein Offscreen-Fenster dieser Größe. Für eine
-// Fehleraufnahme im normalen E2E-Pfad (INV_FAIL_SHOT) wird die Darstellung
-// nur für den Screenshot per DevTools-Emulation auf dieselbe Größe
-// gebracht, sodass das echte Fenster und der E2E-Lauf unverändert bleiben.
-async function captureFixedSize(win, label) {
-  if (DETERMINISTIC_DISPLAY) return win.webContents.capturePage();
+// Aufnahme mit fester Inhaltsgröße (1384×835) über das DevTools-Protokoll:
+// Der feste Viewport wird unabhängig von der Fenster-/Displaygröße des
+// Hosts emuliert und die Seite entsprechend gelayoutet. Im normalen
+// E2E-Pfad (INVTEST) bleibt alles unverändert; für INV_FAIL_SHOT wird die
+// Emulation nur während der Fehleraufnahme kurz gesetzt und danach wieder
+// entfernt.
+let fixedViewportDebugger = null;
+
+function attachDebugger(win) {
+  const debuggerApi = win.webContents.debugger;
+  if (debuggerApi.isAttached()) return debuggerApi;
+  try {
+    debuggerApi.attach('1.3');
+    return debuggerApi;
+  } catch (error) {
+    log('debugger-attach-fehler ' + (error && error.message));
+    return debuggerApi.isAttached() ? debuggerApi : null;
+  }
+}
+
+async function applyFixedViewport(debuggerApi) {
+  await debuggerApi.sendCommand('Emulation.setDeviceMetricsOverride', {
+    width: VISUAL_CONTENT_WIDTH,
+    height: VISUAL_CONTENT_HEIGHT,
+    deviceScaleFactor: 1,
+    mobile: false
+  });
+}
+
+async function clearFixedViewport(debuggerApi) {
+  try { await debuggerApi.sendCommand('Emulation.clearDeviceMetricsOverride'); } catch (error) { /* egal */ }
+}
+
+async function cdpScreenshot(debuggerApi) {
+  const shot = await debuggerApi.sendCommand('Page.captureScreenshot', {
+    format: 'png',
+    fromSurface: true,
+    captureBeyondViewport: false,
+    clip: { x: 0, y: 0, width: VISUAL_CONTENT_WIDTH, height: VISUAL_CONTENT_HEIGHT, scale: 1 }
+  });
+  if (!shot || typeof shot.data !== 'string') throw new Error('keine Bilddaten');
+  return Buffer.from(shot.data, 'base64');
+}
+
+// Richtet den festen 1384×835-Viewport (DSF 1) ein, bevor die eigentliche
+// Testseite geladen wird. So laufen auch alle Interaktionen, DOM-Messungen
+// und Picker-/Tooltip-Prüfungen bereits im selben Layout wie die Snapshots.
+async function setupFixedViewport(win) {
+  await win.loadURL('about:blank').catch((error) => log('blank-ladefehler ' + (error && error.message)));
+  const debuggerApi = attachDebugger(win);
+  if (!debuggerApi) return null;
+  try {
+    await applyFixedViewport(debuggerApi);
+    const size = await win.webContents.executeJavaScript('innerWidth + "x" + innerHeight + " dpr=" + devicePixelRatio').catch(() => null);
+    log('fixed-viewport ' + VISUAL_CONTENT_WIDTH + 'x' + VISUAL_CONTENT_HEIGHT + ' actual=' + size);
+    return debuggerApi;
+  } catch (error) {
+    log('fixed-viewport-fehler ' + (error && error.message));
+    try { debuggerApi.detach(); } catch (detachError) { /* egal */ }
+    return null;
+  }
+}
+
+async function captureFixedSizeTemporary(win, label) {
   const debuggerApi = win.webContents.debugger;
   let attached = false;
   let weAttached = false;
@@ -145,25 +202,38 @@ async function captureFixedSize(win, label) {
       if (!debuggerApi.isAttached()) throw error;
     }
     attached = debuggerApi.isAttached();
-    await debuggerApi.sendCommand('Emulation.setDeviceMetricsOverride', {
-      width: VISUAL_CONTENT_WIDTH,
-      height: VISUAL_CONTENT_HEIGHT,
-      deviceScaleFactor: 1,
-      mobile: false
-    });
+    await applyFixedViewport(debuggerApi);
     await new Promise((resolve) => setTimeout(resolve, 300));
-    return await win.webContents.capturePage();
+    return await cdpScreenshot(debuggerApi);
   } catch (error) {
     log((label || 'capture') + '-emulationsfehler ' + (error && error.message));
-    return await win.webContents.capturePage();
+    const image = await win.webContents.capturePage();
+    return image.toPNG();
   } finally {
     if (attached) {
-      try { await debuggerApi.sendCommand('Emulation.clearDeviceMetricsOverride'); } catch (error) { /* egal */ }
+      await clearFixedViewport(debuggerApi);
       if (weAttached) {
         try { debuggerApi.detach(); } catch (error) { /* egal */ }
       }
     }
   }
+}
+
+async function captureSnapshot(win, label) {
+  if (DETERMINISTIC_DISPLAY) {
+    if (fixedViewportDebugger && fixedViewportDebugger.isAttached()) {
+      try {
+        return await cdpScreenshot(fixedViewportDebugger);
+      } catch (error) {
+        log((label || 'capture') + '-cdp-fehler ' + (error && error.message));
+      }
+    } else {
+      return await captureFixedSizeTemporary(win, label);
+    }
+    const image = await win.webContents.capturePage();
+    return image.toPNG();
+  }
+  return await captureFixedSizeTemporary(win, label);
 }
 
 // Zeichnet die aktive Werkzeugseite mit eingefrorener Uhr neu (setzt
@@ -254,6 +324,7 @@ app.whenReady().then(() => {
       });
     } catch (error) { log('block-netz-fehler ' + (error && error.message)); }
   }
+  if (DETERMINISTIC_DISPLAY) fixedViewportDebugger = await setupFixedViewport(win);
   try {
     await win.loadURL(`http://127.0.0.1:${port}/__test/index.html`);
     log('loaded');
@@ -277,8 +348,8 @@ app.whenReady().then(() => {
     try {
       showForCapture(win);
       await new Promise((resolve) => setTimeout(resolve, 700));
-      const image = await win.webContents.capturePage();
-      fs.writeFileSync(process.env.INV_SCREENSHOT, image.toPNG());
+      const png = await captureSnapshot(win, 'screenshot');
+      fs.writeFileSync(process.env.INV_SCREENSHOT, png);
       log('screenshot ' + process.env.INV_SCREENSHOT);
     } catch (error) {
       log('screenshot-fehler ' + (error && error.message));
@@ -316,39 +387,39 @@ app.whenReady().then(() => {
           await win.webContents.executeJavaScript("document.querySelector('[data-vendor-refresh]')?.click(); true").catch(() => {});
           await new Promise((resolve) => setTimeout(resolve, 600));
         }
-        const image = await win.webContents.capturePage();
-        fs.writeFileSync(path.join(dir, view + '.png'), image.toPNG());
+        const png = await captureSnapshot(win, 'page-' + view);
+        fs.writeFileSync(path.join(dir, view + '.png'), png);
         log('page ' + view);
       }
       // Dashboard und Einstellungen als zusätzliche Baselines.
       await win.webContents.executeJavaScript("document.querySelector('#inventoryCloseBtn')?.click(); document.querySelector('#dashboardBtn')?.click(); true").catch(() => {});
       await new Promise((resolve) => setTimeout(resolve, 900));
-      let extra = await win.webContents.capturePage();
-      fs.writeFileSync(path.join(dir, 'dashboard.png'), extra.toPNG());
+      let extra = await captureSnapshot(win, 'page-dashboard');
+      fs.writeFileSync(path.join(dir, 'dashboard.png'), extra);
       log('page dashboard');
       await win.webContents.executeJavaScript("document.querySelector('#settingsBtn')?.click(); true").catch(() => {});
       await new Promise((resolve) => setTimeout(resolve, 700));
-      extra = await win.webContents.capturePage();
-      fs.writeFileSync(path.join(dir, 'settings.png'), extra.toPNG());
+      extra = await captureSnapshot(win, 'page-settings');
+      fs.writeFileSync(path.join(dir, 'settings.png'), extra);
       log('page settings');
       await win.webContents.executeJavaScript("document.querySelector('#settingsCloseBtn')?.click(); true").catch(() => {});
       await win.webContents.executeJavaScript("document.body.classList.add('mode-overlay'); document.querySelector('#overlayHudEditBtn')?.click(); true").catch(() => {});
       await new Promise((resolve) => setTimeout(resolve, 700));
-      extra = await win.webContents.capturePage();
-      fs.writeFileSync(path.join(dir, 'hud.png'), extra.toPNG());
+      extra = await captureSnapshot(win, 'page-hud');
+      fs.writeFileSync(path.join(dir, 'hud.png'), extra);
       log('page hud');
       await win.webContents.executeJavaScript("document.querySelector('#hudEditorClose')?.click(); document.body.classList.remove('mode-overlay'); true").catch(() => {});
       // Zusatzaufnahme im TV-Modus: Inventar (Kacheln, Tooltip-Ziele).
       if (process.env.INV_TV_MODE === '1') {
         await win.webContents.executeJavaScript("document.querySelector('.dinv-tab[data-tab=\"inventory\"]')?.click(); true").catch(() => {});
         await new Promise((resolve) => setTimeout(resolve, 900));
-        const image = await win.webContents.capturePage();
-        fs.writeFileSync(path.join(dir, 'inventory.png'), image.toPNG());
+        const png = await captureSnapshot(win, 'page-inventory');
+        fs.writeFileSync(path.join(dir, 'inventory.png'), png);
         log('page inventory');
         await win.webContents.executeJavaScript("document.querySelector('.dinv-tab[data-tab=\"loadouts\"]')?.click(); true").catch(() => {});
         await new Promise((resolve) => setTimeout(resolve, 900));
-        const image2 = await win.webContents.capturePage();
-        fs.writeFileSync(path.join(dir, 'loadouts.png'), image2.toPNG());
+        const png2 = await captureSnapshot(win, 'page-loadouts');
+        fs.writeFileSync(path.join(dir, 'loadouts.png'), png2);
         log('page loadouts');
       }
     } catch (error) {
@@ -363,8 +434,8 @@ app.whenReady().then(() => {
       await win.webContents.executeJavaScript("document.querySelector('#inventoryBtn')?.click(); true").catch(() => {});
       await new Promise((resolve) => setTimeout(resolve, 700));
       const shot = async (name) => {
-        const image = await win.webContents.capturePage();
-        fs.writeFileSync(path.join(dir, name + '.png'), image.toPNG());
+        const png = await captureSnapshot(win, 'dialog-' + name);
+        fs.writeFileSync(path.join(dir, name + '.png'), png);
         log('dialog ' + name);
       };
       // Item-Popup
@@ -529,8 +600,8 @@ app.whenReady().then(() => {
     try {
       showForCapture(win);
       await new Promise((resolve) => setTimeout(resolve, 400));
-      const image = await captureFixedSize(win, 'fail-shot');
-      fs.writeFileSync(process.env.INV_FAIL_SHOT, image.toPNG());
+      const png = await captureSnapshot(win, 'fail-shot');
+      fs.writeFileSync(process.env.INV_FAIL_SHOT, png);
       log('fail-shot ' + process.env.INV_FAIL_SHOT);
     } catch (error) {
       log('fail-shot-fehler ' + (error && error.message));

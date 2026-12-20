@@ -16,6 +16,8 @@ const ROOT = path.resolve(__dirname, '..');
 const HARNESS = path.join(__dirname, 'e2e');
 const TOLERANCE = 0.05;
 const UPDATE = process.env.D2_UPDATE_BASELINES === '1';
+const EXPECTED_WIDTH = 1384;
+const EXPECTED_HEIGHT = 835;
 const ELECTRON = process.execPath;
 
 const targets = [];
@@ -65,21 +67,31 @@ function runOne({ label, root }) {
 function compare(label, shot, root) {
   const outDir = path.join(root, 'tools', 'e2e', 'visual');
   const baselinePath = path.join(outDir, `${label}-baseline.png`);
+  const image = nativeImage.createFromPath(shot);
+  if (image.isEmpty()) return { ok: false, error: 'Screenshot nicht lesbar.' };
+  const size = image.getSize();
+  if (size.width !== EXPECTED_WIDTH || size.height !== EXPECTED_HEIGHT) {
+    return { ok: false, error: `Größe geändert (erwartet ${EXPECTED_WIDTH}x${EXPECTED_HEIGHT}, erhalten ${size.width}x${size.height})`, ratio: 1 };
+  }
   if (UPDATE) {
     fs.mkdirSync(outDir, { recursive: true });
     fs.copyFileSync(shot, baselinePath);
     return { ok: true, updated: true, ratio: 0 };
   }
-  const image = nativeImage.createFromPath(shot);
-  if (image.isEmpty()) return { ok: false, error: 'Screenshot nicht lesbar.' };
   const bitmap = image.getBitmap();
   if (!fs.existsSync(baselinePath)) {
     fs.copyFileSync(shot, baselinePath);
     return { ok: true, baseline: 'neu angelegt', ratio: 0 };
   }
-  const baseline = nativeImage.createFromPath(baselinePath).getBitmap();
+  const baselineImage = nativeImage.createFromPath(baselinePath);
+  if (baselineImage.isEmpty()) return { ok: false, error: 'Baseline nicht lesbar.' };
+  const baseSize = baselineImage.getSize();
+  if (baseSize.width !== size.width || baseSize.height !== size.height) {
+    return { ok: false, error: `Größe geändert (erwartet ${EXPECTED_WIDTH}x${EXPECTED_HEIGHT}, Baseline ${baseSize.width}x${baseSize.height}, erhalten ${size.width}x${size.height}) – Baseline neu erzeugen.`, ratio: 1 };
+  }
+  const baseline = baselineImage.getBitmap();
   if (baseline.length !== bitmap.length) {
-    return { ok: false, error: `Größe geändert (${baseline.length} → ${bitmap.length}) – Baseline neu erzeugen.`, ratio: 1 };
+    return { ok: false, error: `Größe geändert (erwartet ${EXPECTED_WIDTH}x${EXPECTED_HEIGHT}, erhalten ${size.width}x${size.height}) – Baseline neu erzeugen.`, ratio: 1 };
   }
   let changed = 0;
   for (let i = 0; i < bitmap.length; i += 1) {
