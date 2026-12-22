@@ -10,9 +10,11 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { logRetry, logRetrySummary } = require('./visual-retry');
 
 const ROOT = path.resolve(__dirname, '..');
 const HARNESS = path.join(__dirname, 'e2e');
+const TEST_NAME = 'Seiten-Snapshots';
 const TOLERANCE = 0.04;
 const UPDATE = process.env.D2_UPDATE_BASELINES === '1';
 const EXPECTED_WIDTH = 1384;
@@ -92,13 +94,17 @@ function compareImages(baselinePath, shotPath) {
 
 app.whenReady().then(async () => {
   let failed = false;
+  let retries = 0;
   for (const target of targets) {
     let result = await runOne(target);
     if (!result.ok) {
       // Unter Last startet der Snapshot-Harness gelegentlich nicht
       // rechtzeitig. Einmal mit kurzer Pause wiederholen.
+      const cause = result.error || 'Harness fehlgeschlagen';
       await new Promise((resolve) => setTimeout(resolve, 1500));
       result = await runOne(target);
+      retries += 1;
+      logRetry(TEST_NAME, target.label, cause, result.ok);
     }
     if (!result.ok) {
       console.error(`${target.label}: ${result.error || 'fehlgeschlagen'}`);
@@ -117,6 +123,7 @@ app.whenReady().then(async () => {
     }
     console.log(`=== ${target.label}: ${rows.join(' · ')}`);
   }
+  logRetrySummary(retries);
   console.log(failed ? 'SEITEN-SNAPSHOTS FEHLGESCHLAGEN' : 'SEITEN-SNAPSHOTS OK');
   app.exit(failed ? 1 : 0);
 });

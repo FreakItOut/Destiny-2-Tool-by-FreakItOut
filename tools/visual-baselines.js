@@ -18,7 +18,8 @@ const LE_ROOT = process.env.D2_LE_ROOT || (IS_LE ? ROOT : path.resolve(ROOT, '..
 const STEPS = [
   { script: 'test:pages', label: 'Seiten-Snapshots' },
   { script: 'test:dialogs', label: 'Dialog-Snapshots' },
-  { script: 'test:visual', label: 'Visuell/Perf' }
+  { script: 'test:visual', label: 'Visuell/Perf' },
+  { script: 'test:en-visual', label: 'EN-Visual/Layout' }
 ];
 
 function run(script) {
@@ -43,7 +44,9 @@ function hashTree(root) {
     ['pages/STD', path.join(root, 'tools', 'e2e', 'visual', 'pages', 'STD')],
     ['pages/LE', path.join(root, 'tools', 'e2e', 'visual', 'pages', 'LE')],
     ['dialogs/STD', path.join(root, 'tools', 'e2e', 'visual', 'dialogs')],
-    ['visual', path.join(root, 'tools', 'e2e', 'visual')]
+    ['visual', path.join(root, 'tools', 'e2e', 'visual')],
+    ['en/STD', path.join(root, 'tools', 'e2e', 'visual', 'en', 'STD')],
+    ['en/LE', path.join(root, 'tools', 'e2e', 'visual', 'en', 'LE')]
   ];
   for (const [label, dir] of entries) {
     if (!fs.existsSync(dir)) continue;

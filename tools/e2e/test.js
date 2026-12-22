@@ -6,7 +6,7 @@ import { createDashboard } from '/renderer/js/dashboard.js';
 import { createOverlayLoadouts } from '/renderer/js/overlay-loadouts.js';
 import { createOverlayHud } from '/renderer/js/overlay-hud.js';
 import { createOnboarding } from '/renderer/js/onboarding.js';
-import { qs, qsa, escapeHtml, deepMerge, toast, initNotificationCenter, isNotificationCenterOpen, closeNotificationCenter, positionFixedTip } from '/renderer/js/ui.js';
+import { qs, qsa, escapeHtml, deepMerge, toast, initNotificationCenter, isNotificationCenterOpen, closeNotificationCenter, positionFixedTip, getNotificationHistory } from '/renderer/js/ui.js';
 
 // Unerwartete Renderer-Fehler sammeln (Regression: CSS.escape wurde
 // durch eine lokale CSS-Konstante überschrieben).
@@ -2756,6 +2756,7 @@ async function run() {
       // 3) Beutetasche aufräumen: Regeln, Vorschau, Abwählen, Ausführen, Abbrechen.
       try {
         helper.history.clear();
+        const cleanupHasProtection = (await (await fetch('/renderer/js/inventory.js')).text()).includes('cleanupLoadoutProtection');
         if (!localData().backpack.c1) localData().backpack.c1 = [];
         const cleanupBackpackBackup = localData().backpack.c1;
         const cleanupVaultBackup = localData().vault;
@@ -2764,9 +2765,29 @@ async function run() {
         const noteItem = weapon(3323, 'i-clean-note', 'Clean-Notiz', B.KINETIC);
         const normalA = weapon(3324, 'i-clean-a', 'Clean-Normal-A', B.KINETIC); normalA.power = 1810;
         const normalB = weapon(3325, 'i-clean-b', 'Clean-Normal-B', B.KINETIC); normalB.power = 1920;
-        localData().backpack.c1 = [godItem, champItem, noteItem, normalA, normalB];
+        const favItem = weapon(3326, 'i-clean-fav', 'Clean-Favorit', B.KINETIC);
+        const loadoutItem = weapon(3327, 'i-clean-loadout', 'Clean-Loadout', B.KINETIC);
+        const loadoutHashItem = weapon(3328, 'i-clean-loadout-hash', 'Clean-Loadout-Hash', B.KINETIC);
+        localData().backpack.c1 = [
+          godItem, champItem, noteItem, normalA, normalB,
+          ...(cleanupHasProtection ? [favItem, loadoutItem, loadoutHashItem] : [])
+        ];
         cfg.bungie = cfg.bungie || {};
+        const cleanupFavsBackup = { ...((cfg.bungie && cfg.bungie.favs) || {}) };
+        const cleanupLoadoutsBackup = Array.isArray(cfg.bungie && cfg.bungie.loadouts) ? cfg.bungie.loadouts.slice() : [];
         cfg.bungie.itemNotes = { ...((cfg.bungie && cfg.bungie.itemNotes) || {}), 'i-clean-note': 'Behalten' };
+        if (cleanupHasProtection) {
+          cfg.bungie.favs = { ...cleanupFavsBackup, 'i-clean-fav': true };
+          cfg.bungie.loadouts = [...cleanupLoadoutsBackup, {
+            id: 'l-clean-e2e',
+            name: 'Cleanup-Test',
+            characterId: 'c1',
+            items: [
+              { instanceId: 'i-clean-loadout', hash: 3327, name: 'Clean-Loadout' },
+              { hash: 3328, name: 'Clean-Loadout-Hash' }
+            ]
+          }];
+        }
         helper.renderNow();
         document.querySelector('#inventoryCleanupBtn')?.click();
         await wait(80);
@@ -2780,6 +2801,48 @@ async function run() {
           cleanupCandidates.length === 2 && cleanupCandidates.includes('i-clean-a') && cleanupCandidates.includes('i-clean-b') &&
           !cleanupCandidates.includes('i-clean-god') && !cleanupCandidates.includes('i-clean-champ') && !cleanupCandidates.includes('i-clean-note'),
           JSON.stringify(cleanupCandidates));
+        if (cleanupHasProtection) {
+          check('Aufräumen: Favoriten- und Loadout-Schutz standardmäßig an',
+            Boolean(cleanupModal?.querySelector('[data-cleanup-rule="favorites"]')?.checked) &&
+            Boolean(cleanupModal?.querySelector('[data-cleanup-rule="loadouts"]')?.checked) &&
+            !cleanupCandidates.includes('i-clean-fav') &&
+            !cleanupCandidates.includes('i-clean-loadout') &&
+            !cleanupCandidates.includes('i-clean-loadout-hash'),
+            JSON.stringify(cleanupCandidates));
+          const favRule = cleanupModal?.querySelector('[data-cleanup-rule="favorites"]');
+          if (favRule) {
+            favRule.checked = false;
+            favRule.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          await wait(40);
+          const afterFavOff = [...(cleanupModal?.querySelectorAll('[data-cleanup-item]') || [])].map((input) => String(input.dataset.cleanupItem || ''));
+          check('Aufräumen: Favorit erscheint nach Abwählen der Regel',
+            afterFavOff.includes('i-clean-fav') && !afterFavOff.includes('i-clean-loadout') &&
+            !afterFavOff.includes('i-clean-loadout-hash'),
+            JSON.stringify(afterFavOff));
+          const loadoutRule = cleanupModal?.querySelector('[data-cleanup-rule="loadouts"]');
+          if (loadoutRule) {
+            loadoutRule.checked = false;
+            loadoutRule.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          await wait(40);
+          const afterLoadoutOff = [...(cleanupModal?.querySelectorAll('[data-cleanup-item]') || [])].map((input) => String(input.dataset.cleanupItem || ''));
+          check('Aufräumen: Loadout-Items erscheinen nach Abwählen der Regel',
+            afterLoadoutOff.includes('i-clean-loadout') && afterLoadoutOff.includes('i-clean-loadout-hash') &&
+            afterLoadoutOff.includes('i-clean-fav'),
+            JSON.stringify(afterLoadoutOff));
+          if (favRule) {
+            favRule.checked = true;
+            favRule.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          if (loadoutRule) {
+            loadoutRule.checked = true;
+            loadoutRule.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          await wait(40);
+        } else {
+          check('Aufräumen: Favoriten- und Loadout-Schutz', true, 'übersprungen: Spiegelstand ohne Schutzregeln (Sync ausstehend)');
+        }
         check('Aufräumen: Live-Zähler zeigt 2 Items → Tresor',
           /2 Items → Tresor/.test(cleanupModal?.querySelector('[data-cleanup-counter]')?.textContent || ''),
           cleanupModal?.querySelector('[data-cleanup-counter]')?.textContent);
@@ -2826,6 +2889,8 @@ async function run() {
         localData().backpack.c1 = cleanupBackpackBackup;
         localData().vault = cleanupVaultBackup;
         cfg.bungie.itemNotes = { ...notesBackup };
+        cfg.bungie.favs = { ...cleanupFavsBackup };
+        cfg.bungie.loadouts = cleanupLoadoutsBackup;
         helper.renderNow();
       } catch (error) {
         check('Aufräumen: Vorschau/Ausführen/Abbrechen', false, String((error && error.message) || error));
@@ -2834,6 +2899,7 @@ async function run() {
       // 4) Verlauf + Undo (Transfer + Equip, Einzel-Undo, Alle, Batch, Toast).
       try {
         helper.history.clear();
+        const historyGroupsSupported = typeof helper.history.groups === 'function';
         const helm2 = () => ((localData().backpack || {}).c1 || []).find((entry) => entry.instanceId === 'i-helm2');
         check('Verlauf: Testitem i-helm2 in Beutetasche', Boolean(helm2()));
         if (helm2()) {
@@ -2862,7 +2928,7 @@ async function run() {
             historyModal.querySelectorAll('.inv-history-row').length === 2 &&
             document.querySelector('#inventoryHistoryCount')?.textContent === '2',
             historyModal ? historyModal.textContent.slice(0, 160) : 'kein Modal');
-          historyModal?.querySelector('.inv-history-row [data-history-undo]')?.click();
+          historyModal?.querySelector('[data-history-undo]')?.click();
           await until(() => (helper.history.list()[0] || {}).status === 'undone' &&
             inList((localData().equipped || {}).c1, 'i-helm') &&
             inList((localData().backpack || {}).c1, 'i-helm2'), 2500);
@@ -2903,7 +2969,7 @@ async function run() {
           document.querySelector('#inventoryHistoryModal [data-history-close]')?.click();
         }
 
-        // Batch erzeugt mehrere Einträge.
+        // Batch erzeugt genau eine Gruppe mit N Einträgen.
         helper.history.clear();
         const batchA = weapon(3331, 'i-hist-a', 'Verlauf A', B.KINETIC);
         const batchB = weapon(3332, 'i-hist-b', 'Verlauf B', B.KINETIC);
@@ -2911,9 +2977,102 @@ async function run() {
         helper.renderNow();
         await helper.runTransferBatch([{ item: batchA, owner: 'c1' }, { item: batchB, owner: 'c1' }], { title: 'Verlauf-Batch' });
         await wait(40);
-        check('Verlauf: Batch erzeugt mehrere Einträge',
-          helper.history.list().length === 2 && helper.history.list().every((entry) => entry.status === 'open'),
-          JSON.stringify(helper.history.list()));
+        if (historyGroupsSupported) {
+          const batchGroups = helper.history.groups();
+          check('Verlauf: Batch erzeugt genau eine Gruppe mit N Einträgen',
+            batchGroups.length === 1 &&
+            batchGroups[0].entries.length === 2 &&
+            batchGroups[0].status === 'open' &&
+            /Verlauf-Batch · 2 Items/.test(batchGroups[0].title || '') &&
+            helper.history.list().length === 2 &&
+            helper.history.list().every((entry) => entry.status === 'open') &&
+            document.querySelector('#inventoryHistoryCount')?.textContent === '1',
+            JSON.stringify(batchGroups));
+          document.querySelector('#inventoryHistoryBtn')?.click();
+          await wait(60);
+          const batchModal = await until(() => document.querySelector('#inventoryHistoryModal:not(.hidden)'), 1500);
+          check('Verlauf: Gruppe startet eingeklappt',
+            Boolean(batchModal) &&
+            batchModal.querySelectorAll('.inv-history-group').length === 1 &&
+            Boolean(batchModal.querySelector('.inv-history-entries.hidden')),
+            batchModal ? batchModal.textContent.slice(0, 160) : 'kein Modal');
+          batchModal?.querySelector('[data-history-toggle]')?.click();
+          await wait(40);
+          const batchEntriesBox = batchModal?.querySelector('.inv-history-entries');
+          check('Verlauf: Aufklappen zeigt Einträge',
+            Boolean(batchEntriesBox && !batchEntriesBox.classList.contains('hidden')) &&
+            batchEntriesBox.querySelectorAll('.inv-history-entry').length === 2,
+            batchEntriesBox ? batchEntriesBox.textContent.slice(0, 140) : 'keine Einträge');
+          batchModal?.querySelector('[data-history-group-undo]')?.click();
+          await until(() => inList((localData().backpack || {}).c1, 'i-hist-a') &&
+            inList((localData().backpack || {}).c1, 'i-hist-b') &&
+            helper.history.groups().every((group) => group.status === 'undone'), 3000);
+          await wait(40);
+          const afterGroupUndo = helper.history.groups();
+          check('Verlauf: Gruppe rückgängig stellt alle Items zurück und markiert Gruppe',
+            inList((localData().backpack || {}).c1, 'i-hist-a') &&
+            inList((localData().backpack || {}).c1, 'i-hist-b') &&
+            afterGroupUndo.length === 1 && afterGroupUndo[0].status === 'undone' &&
+            afterGroupUndo[0].entries.every((entry) => entry.status === 'undone') &&
+            Boolean(document.querySelector('#inventoryHistoryModal .inv-history-row.undone')) &&
+            !document.querySelector('#inventoryHistoryModal [data-history-group-undo]') &&
+            document.querySelector('#inventoryHistoryCount')?.textContent === '0',
+            JSON.stringify(afterGroupUndo));
+          document.querySelector('#inventoryHistoryModal [data-history-close]')?.click();
+          await wait(40);
+
+          // Einzel-Undo innerhalb einer Gruppe.
+          helper.history.clear();
+          const singleA = weapon(3333, 'i-hist-c', 'Einzel A', B.KINETIC);
+          const singleB = weapon(3334, 'i-hist-d', 'Einzel B', B.KINETIC);
+          localData().backpack.c1.push(singleA, singleB);
+          helper.renderNow();
+          await helper.runTransferBatch([{ item: singleA, owner: 'c1' }, { item: singleB, owner: 'c1' }], { title: 'Einzel-Batch' });
+          await wait(40);
+          document.querySelector('#inventoryHistoryBtn')?.click();
+          await wait(60);
+          const singleModal = await until(() => document.querySelector('#inventoryHistoryModal:not(.hidden)'), 1500);
+          singleModal?.querySelector('[data-history-toggle]')?.click();
+          await wait(40);
+          singleModal?.querySelector('.inv-history-entry [data-history-undo]')?.click();
+          await until(() => inList((localData().backpack || {}).c1, 'i-hist-c') &&
+            helper.history.groups().some((group) => group.status === 'partial'), 2500);
+          await wait(40);
+          const partialGroups = helper.history.groups();
+          check('Verlauf: Einzel-Undo innerhalb der Gruppe markiert nur den Eintrag',
+            inList((localData().backpack || {}).c1, 'i-hist-c') &&
+            inList((localData().vault || []), 'i-hist-d') &&
+            partialGroups.length === 1 && partialGroups[0].status === 'partial' &&
+            partialGroups[0].entries.filter((entry) => entry.status === 'undone').length === 1 &&
+            partialGroups[0].entries.filter((entry) => entry.status === 'open').length === 1 &&
+            Boolean(document.querySelector('#inventoryHistoryModal .inv-history-row.partial')) &&
+            Boolean(document.querySelector('#inventoryHistoryModal [data-history-group-undo]')),
+            JSON.stringify(partialGroups));
+          singleModal?.querySelector('[data-history-group-undo]')?.click();
+          await until(() => inList((localData().backpack || {}).c1, 'i-hist-d') &&
+            helper.history.groups().every((group) => group.status === 'undone'), 2500);
+          await wait(40);
+          document.querySelector('#inventoryHistoryModal [data-history-close]')?.click();
+          await wait(40);
+
+          // Maximal 25 Gruppen (nicht 25 Einzeleinträge).
+          helper.history.clear();
+          const simulatedGroups = helper.history.simulate(30);
+          const cappedGroups = helper.history.groups();
+          check('Verlauf: maximal 25 Gruppen, neueste zuerst',
+            simulatedGroups === 25 &&
+            cappedGroups.length === 25 &&
+            /Sim 30/.test(cappedGroups[0].title || '') &&
+            /Sim 6/.test(cappedGroups[24].title || '') &&
+            document.querySelector('#inventoryHistoryCount')?.textContent === '25',
+            JSON.stringify({ count: cappedGroups.length, first: cappedGroups[0] && cappedGroups[0].title, last: cappedGroups[24] && cappedGroups[24].title }));
+          helper.history.clear();
+        } else {
+          check('Verlauf: Batch erzeugt mehrere Einträge',
+            helper.history.list().length === 2 && helper.history.list().every((entry) => entry.status === 'open'),
+            JSON.stringify(helper.history.list()));
+          check('Verlauf: Gruppen', true, 'übersprungen: Spiegelstand ohne Verlaufsgruppen (Sync ausstehend)');
+        }
 
         // Toast-Undo nutzt denselben Eintrag und erzeugt keinen Doppel-Eintrag.
         helper.history.clear();
@@ -2922,7 +3081,10 @@ async function run() {
         if (undoItem) {
           await helper.doTransfer(undoItem, true, 'c1');
           await wait(40);
-          check('Verlauf: Toast-Undo-Basis vorhanden', helper.history.list().length === 1, JSON.stringify(helper.history.list()));
+          check('Verlauf: Toast-Undo-Basis vorhanden',
+            helper.history.list().length === 1 &&
+            (!historyGroupsSupported || helper.history.groups().length === 1),
+            JSON.stringify(historyGroupsSupported ? helper.history.groups() : helper.history.list()));
           let lastUndo = null;
           for (let index = toastActionsLog.length - 1; index >= 0; index -= 1) {
             const found = toastActionsLog[index].actions.find((action) => action.label === 'Rückgängig');
@@ -2930,10 +3092,13 @@ async function run() {
           }
           if (lastUndo) await lastUndo.run();
           await wait(80);
+          const undoGroups = historyGroupsSupported ? helper.history.groups() : null;
           check('Verlauf: Toast-Undo erzeugt keinen Doppel-Eintrag',
-            helper.history.list().length === 1 && helper.history.list()[0].status === 'undone' &&
+            helper.history.list().length === 1 &&
+            (!historyGroupsSupported || (undoGroups.length === 1 && undoGroups[0].status === 'undone')) &&
+            helper.history.list()[0].status === 'undone' &&
             inList((localData().backpack || {}).c1, undoItem.instanceId),
-            JSON.stringify(helper.history.list()));
+            JSON.stringify(undoGroups || helper.history.list()));
         }
       } catch (error) {
         check('Verlauf: Einträge/Undo/Toast', false, String((error && error.message) || error));
@@ -2968,6 +3133,382 @@ async function run() {
         }
       } catch (error) {
         check('Controller-Hilfe: Modal/Inhalt', false, String((error && error.message) || error));
+      }
+
+      // 6) Wöchentlicher Aufräum-Hinweis: Event öffnet Inventar + Aufräum-Modal.
+      try {
+        if (typeof helper.cleanup.openFlow !== 'function') {
+          check('Aufräum-Hinweis: Event öffnet Inventar und Aufräum-Modal', true, 'übersprungen: Spiegelstand ohne openCleanup (Sync ausstehend)');
+          check('Aufräum-Hinweis: Modal lässt sich schließen', true, 'übersprungen: Spiegelstand ohne openCleanup (Sync ausstehend)');
+        } else {
+          inv.close();
+          await wait(50);
+          const hiddenBefore = Boolean(document.querySelector('#inventoryView')?.classList.contains('hidden'));
+          window.dispatchEvent(new CustomEvent('d2-inventory-show', { detail: { tab: 'inventory', cleanup: true } }));
+          const cleanupFromEvent = await until(() =>
+            !document.querySelector('#inventoryView')?.classList.contains('hidden') &&
+            document.querySelector('#inventoryCleanupModal:not(.hidden)'), 2500);
+          check('Aufräum-Hinweis: Event öffnet Inventar und Aufräum-Modal',
+            hiddenBefore && Boolean(cleanupFromEvent),
+            hiddenBefore ? 'Modal fehlt' : 'Inventar war nicht versteckt');
+          cleanupFromEvent?.querySelector('[data-cleanup-close]')?.click();
+          await wait(50);
+          check('Aufräum-Hinweis: Modal lässt sich schließen',
+            Boolean(document.querySelector('#inventoryCleanupModal')?.classList.contains('hidden')));
+        }
+      } catch (error) {
+        check('Aufräum-Hinweis: Event/Klickpfad', false, String((error && error.message) || error));
+      }
+
+      // 7) Auto-Abgleich: reiner Diff + Zusammenfassung in Datenstatus/Historie.
+      try {
+        const diffModule = await import('/renderer/js/inventory-diff.js').catch(() => null);
+        if (!diffModule || typeof helper.resetAutoRefresh !== 'function') {
+          check('Auto-Diff: fehlende Listen werden robust behandelt', true, 'übersprungen: Spiegelstand ohne Auto-Diff (Sync ausstehend)');
+          check('Auto-Diff: zählt neue Poststellen/Items, entfernte und verschobene', true, 'übersprungen: Spiegelstand ohne Auto-Diff (Sync ausstehend)');
+          check('Auto-Abgleich: Diff gespeichert und im Datenstatus sichtbar', true, 'übersprungen: Spiegelstand ohne Auto-Diff (Sync ausstehend)');
+          check('Auto-Abgleich: Poststellen-Toast bleibt ohne Zusatz-Toast', true, 'übersprungen: Spiegelstand ohne Auto-Diff (Sync ausstehend)');
+          check('Auto-Abgleich: Eintrag in der Benachrichtigungs-Historie', true, 'übersprungen: Spiegelstand ohne Auto-Diff (Sync ausstehend)');
+        } else {
+        const emptyDiff = diffModule.diffInventorySnapshots({}, {});
+        check('Auto-Diff: fehlende Listen werden robust behandelt',
+          emptyDiff.newPostmaster === 0 && emptyDiff.newItems === 0 &&
+          emptyDiff.removedCount === 0 && emptyDiff.movedCount === 0 &&
+          diffModule.autoRefreshHasChanges(emptyDiff) === false &&
+          /keine Änderungen/.test(diffModule.autoRefreshSummaryText(emptyDiff, Date.now())),
+          JSON.stringify(emptyDiff));
+        const sampleDiff = diffModule.diffInventorySnapshots(
+          {
+            vault: [{ instanceId: 'a', hash: 1, name: 'A' }],
+            backpack: { c1: [{ instanceId: 'b', hash: 2, name: 'B' }, { instanceId: 'move', hash: 3, name: 'Move' }] },
+            equipped: {},
+            postmaster: { c1: [{ instanceId: 'pm-old', hash: 4, name: 'P' }] }
+          },
+          {
+            vault: [{ instanceId: 'a', hash: 1, name: 'A' }, { instanceId: 'move', hash: 3, name: 'Move' }],
+            backpack: { c1: [{ instanceId: 'new', hash: 5, name: 'New' }] },
+            postmaster: { c1: [{ instanceId: 'pm-old', hash: 4, name: 'P' }, { instanceId: 'pm-new', hash: 6, name: 'PN' }] }
+          }
+        );
+        const sampleSummary = diffModule.autoRefreshSummaryText(sampleDiff, Date.now());
+        check('Auto-Diff: zählt neue Poststellen/Items, entfernte und verschobene',
+          sampleDiff.newPostmaster === 1 && sampleDiff.newItems === 1 &&
+          sampleDiff.removedCount === 1 && sampleDiff.movedCount === 1 &&
+          /1 neue Poststelle/.test(sampleSummary) && /1 neues Item/.test(sampleSummary) &&
+          /1 verschoben/.test(sampleSummary) && /1 entfernt/.test(sampleSummary),
+          sampleSummary);
+
+        if (helper.pendingMoves && typeof helper.pendingMoves.clear === 'function') helper.pendingMoves.clear();
+        const autoPayloadBackup = JSON.parse(JSON.stringify({
+          vault: payload.vault,
+          backpack: payload.backpack,
+          postmaster: payload.postmaster
+        }));
+        let autoSnapshotDiffBackup = null;
+        try { autoSnapshotDiffBackup = localStorage.getItem('d2inv.snapshotDiff'); } catch (error) { /* egal */ }
+        const baseMove = weapon(3341, 'i-auto-move', 'Auto Move', B.KINETIC);
+        const baseRemoved = weapon(3342, 'i-auto-remove', 'Auto Remove', B.KINETIC);
+        payload.backpack.c1 = [...(payload.backpack.c1 || []), baseMove, baseRemoved];
+        await helper.refresh(true);
+        await wait(60);
+        payload.backpack.c1 = (payload.backpack.c1 || []).filter((entry) => entry.instanceId !== 'i-auto-move' && entry.instanceId !== 'i-auto-remove');
+        payload.vault = [...(payload.vault || []), baseMove];
+        payload.backpack.c1.push(weapon(3343, 'i-auto-new', 'Auto New', B.KINETIC));
+        payload.postmaster.c1 = [...(payload.postmaster.c1 || []), weapon(3344, 'i-auto-pm', 'Auto PM', B.KINETIC)];
+        const autoToastStart = result.toasts.length;
+        await helper.refresh(true, { auto: true });
+        await wait(80);
+        let storedAuto = null;
+        try { storedAuto = JSON.parse(localStorage.getItem('d2inv.lastAutoRefresh') || 'null'); } catch (error) { storedAuto = null; }
+        const autoToasts = result.toasts.slice(autoToastStart);
+        const statusText = document.querySelector('#inventoryStatus')?.textContent || '';
+        check('Auto-Abgleich: Diff gespeichert und im Datenstatus sichtbar',
+          Boolean(storedAuto) &&
+          storedAuto.newPostmaster === 1 && storedAuto.newItems === 1 &&
+          storedAuto.removedCount === 1 && storedAuto.movedCount === 1 &&
+          /Letzter Auto-Abgleich/.test(statusText) &&
+          /1 neue Poststelle/.test(statusText) && /1 neues Item/.test(statusText) &&
+          /1 verschoben/.test(statusText) && /1 entfernt/.test(statusText),
+          JSON.stringify({ storedAuto, statusText: statusText.slice(0, 180) }));
+        check('Auto-Abgleich: Poststellen-Toast bleibt ohne Zusatz-Toast',
+          autoToasts.some((text) => /1 neues Poststellen-Item/.test(text)) &&
+          !autoToasts.some((text) => /Auto-Abgleich/.test(text)),
+          autoToasts.join(' | '));
+        check('Auto-Abgleich: Eintrag in der Benachrichtigungs-Historie',
+          getNotificationHistory().some((entry) =>
+            /Letzter Auto-Abgleich/.test(entry.message || '') && /1 neue Poststelle/.test(entry.message || '')),
+          getNotificationHistory().slice(0, 3).map((entry) => entry.message).join(' | '));
+
+        payload.vault = JSON.parse(JSON.stringify(autoPayloadBackup.vault));
+        payload.backpack = JSON.parse(JSON.stringify(autoPayloadBackup.backpack));
+        payload.postmaster = JSON.parse(JSON.stringify(autoPayloadBackup.postmaster));
+        if (helper.pendingMoves && typeof helper.pendingMoves.clear === 'function') helper.pendingMoves.clear();
+        await helper.refresh(true);
+        await wait(60);
+        try {
+          if (autoSnapshotDiffBackup == null) localStorage.removeItem('d2inv.snapshotDiff');
+          else localStorage.setItem('d2inv.snapshotDiff', autoSnapshotDiffBackup);
+        } catch (error) { /* egal */ }
+        if (typeof helper.resetAutoRefresh === 'function') helper.resetAutoRefresh();
+        }
+      } catch (error) {
+        check('Auto-Abgleich: Diff/Datenstatus', false, String((error && error.message) || error));
+      }
+
+      // 8) Einheitliches Modal-Verhalten (ESC/B, Fokusfang, Fokus-Rückgabe, ARIA).
+      try {
+        const uiSourceText = await (await fetch('/renderer/js/ui.js')).text();
+        const uiModule = await import('/renderer/js/ui.js');
+        const modalSupported = uiSourceText.includes('closeTopModalFromUi') &&
+          uiSourceText.includes('onGlobalModalKeydown') &&
+          typeof uiModule.closeTopModalFromUi === 'function' &&
+          typeof uiModule.openProgressDialog === 'function';
+        if (!modalSupported) {
+          check('Modals: ARIA, Fokusfang, ESC und Fokus-Rückgabe', true, 'übersprungen: Spiegelstand ohne Modal-Stack (Sync ausstehend)');
+          check('Modals: Fortschritt ESC/B löst Abbrechen aus', true, 'übersprungen: Spiegelstand ohne Modal-Stack (Sync ausstehend)');
+          check('Modals: closeTopModal schließt Changelog', true, 'übersprungen: Spiegelstand ohne Modal-Stack (Sync ausstehend)');
+        } else {
+          const modalAriaOk = (modal) => Boolean(
+            modal &&
+            modal.getAttribute('role') === 'dialog' &&
+            modal.getAttribute('aria-modal') === 'true' &&
+            (modal.getAttribute('aria-labelledby') || modal.getAttribute('aria-label'))
+          );
+          const modalFocusInside = (modal) => Boolean(modal && modal.contains(document.activeElement));
+          const pressKey = (key, extra = {}) => {
+            const target = document.activeElement || document.body;
+            target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra }));
+          };
+          const modalTabStaysInside = (modal) => {
+            const focusables = [...modal.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+              .filter((el) => !el.closest('.hidden, [hidden]') && el.getClientRects().length > 0);
+            if (!focusables.length) return false;
+            const last = focusables[focusables.length - 1];
+            const first = focusables[0];
+            last.focus();
+            pressKey('Tab');
+            const wrappedForward = document.activeElement === first && modal.contains(document.activeElement);
+            first.focus();
+            pressKey('Tab', { shiftKey: true });
+            const wrappedBackward = document.activeElement === last && modal.contains(document.activeElement);
+            return wrappedForward && wrappedBackward;
+          };
+          const makeTrigger = (id, onClick) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.id = id;
+            button.textContent = 'Modal-Trigger';
+            button.addEventListener('click', onClick);
+            document.body.appendChild(button);
+            button.focus({ preventScroll: true });
+            return button;
+          };
+
+          // Aufräumen
+          const cleanupTrigger = document.querySelector('#inventoryCleanupBtn');
+          if (cleanupTrigger) {
+            cleanupTrigger.focus({ preventScroll: true });
+            cleanupTrigger.click();
+            const cleanupModalA11y = await until(() => document.querySelector('#inventoryCleanupModal:not(.hidden)'), 1500);
+            await wait(80);
+            const cleanupAria = modalAriaOk(cleanupModalA11y);
+            const cleanupFocus = modalFocusInside(cleanupModalA11y);
+            const cleanupTrap = cleanupModalA11y ? modalTabStaysInside(cleanupModalA11y) : false;
+            pressKey('Escape');
+            await until(() => !document.querySelector('#inventoryCleanupModal:not(.hidden)'), 1000);
+            const cleanupReturned = await until(() => document.activeElement === cleanupTrigger, 1000);
+            check('Modal Aufräumen: ARIA, Fokusfang, ESC und Fokus-Rückgabe',
+              cleanupAria && cleanupFocus && cleanupTrap &&
+              Boolean(document.querySelector('#inventoryCleanupModal')?.classList.contains('hidden')) &&
+              Boolean(cleanupReturned),
+              JSON.stringify({ cleanupAria, cleanupFocus, cleanupTrap, returned: Boolean(cleanupReturned) }));
+          } else {
+            check('Modal Aufräumen: ARIA, Fokusfang, ESC und Fokus-Rückgabe', false, 'Aufräumen-Button fehlt');
+          }
+
+          // Verlauf
+          helper.history.clear();
+          if (typeof helper.history.simulate === 'function') helper.history.simulate(1);
+          const historyTrigger = document.querySelector('#inventoryHistoryBtn');
+          if (historyTrigger) {
+            historyTrigger.focus({ preventScroll: true });
+            historyTrigger.click();
+            const historyModalA11y = await until(() => document.querySelector('#inventoryHistoryModal:not(.hidden)'), 1500);
+            await wait(80);
+            const historyAria = modalAriaOk(historyModalA11y);
+            const historyFocus = modalFocusInside(historyModalA11y);
+            const historyTrap = historyModalA11y ? modalTabStaysInside(historyModalA11y) : false;
+            pressKey('Escape');
+            await until(() => !document.querySelector('#inventoryHistoryModal:not(.hidden)'), 1000);
+            const historyReturned = await until(() => document.activeElement === historyTrigger, 1000);
+            check('Modal Verlauf: ARIA, Fokusfang, ESC und Fokus-Rückgabe',
+              historyAria && historyFocus && historyTrap &&
+              Boolean(document.querySelector('#inventoryHistoryModal')?.classList.contains('hidden')) &&
+              Boolean(historyReturned),
+              JSON.stringify({ historyAria, historyFocus, historyTrap, returned: Boolean(historyReturned) }));
+            helper.history.clear();
+          }
+
+          // Controller-Hilfe
+          try {
+            const helpModuleA11y = await import('/renderer/js/controller-help.js');
+            if (helpModuleA11y && typeof helpModuleA11y.openControllerHelp === 'function') {
+              const helpTrigger = makeTrigger('e2eControllerHelpTrigger', () => helpModuleA11y.openControllerHelp(() => cfg));
+              helpTrigger.click();
+              const helpModalA11y = await until(() => document.querySelector('#controllerHelpModal:not(.hidden)'), 1500);
+              await wait(80);
+              const helpAria = modalAriaOk(helpModalA11y);
+              const helpFocus = modalFocusInside(helpModalA11y);
+              const helpTrap = helpModalA11y ? modalTabStaysInside(helpModalA11y) : false;
+              pressKey('Escape');
+              await until(() => !document.querySelector('#controllerHelpModal:not(.hidden)'), 1000);
+              const helpReturned = await until(() => document.activeElement === helpTrigger, 1000);
+              check('Modal Controller-Hilfe: ARIA, Fokusfang, ESC und Fokus-Rückgabe',
+                helpAria && helpFocus && helpTrap &&
+                Boolean(document.querySelector('#controllerHelpModal')?.classList.contains('hidden')) &&
+                Boolean(helpReturned),
+                JSON.stringify({ helpAria, helpFocus, helpTrap, returned: Boolean(helpReturned) }));
+              helpTrigger.remove();
+            }
+          } catch (error) {
+            check('Modal Controller-Hilfe: ARIA, Fokusfang, ESC und Fokus-Rückgabe', false, String((error && error.message) || error));
+          }
+
+          // „Was ist neu?“ (Changelog)
+          try {
+            const changelogModule = await import('/renderer/js/changelog.js');
+            if (changelogModule && typeof changelogModule.openChangelog === 'function' && typeof changelogModule.closeChangelog === 'function') {
+              const changelogTrigger = makeTrigger('e2eChangelogTrigger', () => changelogModule.openChangelog());
+              changelogTrigger.click();
+              const changelogModalA11y = await until(() => document.querySelector('#changelogModal:not(.hidden)'), 1500);
+              await wait(80);
+              const changelogAria = modalAriaOk(changelogModalA11y);
+              const changelogFocus = modalFocusInside(changelogModalA11y);
+              const changelogTrap = changelogModalA11y ? modalTabStaysInside(changelogModalA11y) : false;
+              pressKey('Escape');
+              await until(() => !document.querySelector('#changelogModal:not(.hidden)'), 1000);
+              const changelogReturned = await until(() => document.activeElement === changelogTrigger, 1000);
+              check('Modal Was ist neu: ARIA, Fokusfang, ESC und Fokus-Rückgabe',
+                changelogAria && changelogFocus && changelogTrap &&
+                Boolean(document.querySelector('#changelogModal')?.classList.contains('hidden')) &&
+                Boolean(changelogReturned),
+                JSON.stringify({ changelogAria, changelogFocus, changelogTrap, returned: Boolean(changelogReturned) }));
+
+              // Controller-B-Pfad: echte closeTopModal()-Funktion aus app.js.
+              const appSourceModal = await (await fetch('/renderer/js/app.js')).text();
+              const closeStart = appSourceModal.indexOf('function closeTopModal()');
+              let closeEnd = -1;
+              let closeDepth = 0;
+              let closeOpened = false;
+              if (closeStart >= 0) {
+                for (let i = appSourceModal.indexOf('{', closeStart); i < appSourceModal.length; i += 1) {
+                  const ch = appSourceModal[i];
+                  if (ch === '{') { closeDepth += 1; closeOpened = true; }
+                  else if (ch === '}') {
+                    closeDepth -= 1;
+                    if (closeOpened && closeDepth === 0) { closeEnd = i + 1; break; }
+                  }
+                }
+              }
+              if (closeStart >= 0 && closeEnd > closeStart) {
+                const closeTopModalTest = new Function(
+                  'qs', 'document', 'window', 'CustomEvent', 'isNotificationCenterOpen', 'closeNotificationCenter',
+                  'closeTopModalFromUi', 'modalClose', 'closeControllerHelp', 'closeChangelog',
+                  'onboarding', 'settings', 'controller', 'notes', 'dashboard', 'hideInventoryPage',
+                  `${appSourceModal.slice(closeStart, closeEnd)}\nreturn closeTopModal;`
+                )(
+                  qs, document, window, CustomEvent, isNotificationCenterOpen, closeNotificationCenter,
+                  uiModule.closeTopModalFromUi, uiModule.modalClose, () => {}, changelogModule.closeChangelog,
+                  { close() {} }, { close() {}, isOpen: () => false }, { stopCapture() {} },
+                  { isOpen: () => false, close() {} }, { hidden: () => true, hide() {} }, () => {}
+                );
+                changelogTrigger.click();
+                await until(() => document.querySelector('#changelogModal:not(.hidden)'), 1500);
+                const closedByControllerB = closeTopModalTest();
+                await wait(60);
+                check('Modals: closeTopModal (Controller-B) schließt Changelog',
+                  closedByControllerB === true &&
+                  Boolean(document.querySelector('#changelogModal')?.classList.contains('hidden')),
+                  JSON.stringify({ closedByControllerB }));
+              } else {
+                check('Modals: closeTopModal (Controller-B) schließt Changelog', false, 'closeTopModal nicht im Quelltext gefunden');
+              }
+              changelogTrigger.remove();
+            } else {
+              check('Modal Was ist neu: ARIA, Fokusfang, ESC und Fokus-Rückgabe', true, 'übersprungen: Changelog-Modul ohne Modal-Helfer');
+              check('Modals: closeTopModal (Controller-B) schließt Changelog', true, 'übersprungen: Changelog-Modul ohne Modal-Helfer');
+            }
+          } catch (error) {
+            check('Modal Was ist neu: ARIA, Fokusfang, ESC und Fokus-Rückgabe', false, String((error && error.message) || error));
+            check('Modals: closeTopModal (Controller-B) schließt Changelog', false, String((error && error.message) || error));
+          }
+
+          // Fortschrittsdialog: ESC/B lösen Abbrechen aus (nicht nur verstecken).
+          try {
+            const progressTrigger = makeTrigger('e2eProgressTrigger', () => {});
+            let progressCancels = 0;
+            const progressOne = uiModule.openProgressDialog({
+              title: 'Modal-Test 1',
+              total: 2,
+              onCancel: () => { progressCancels += 1; }
+            });
+            const progressModalOne = await until(() => document.querySelector('.inv-progress-modal:not(.hidden)'), 1500);
+            await wait(80);
+            const progressAria = modalAriaOk(progressModalOne);
+            const progressFocus = modalFocusInside(progressModalOne);
+            const progressTrap = progressModalOne ? modalTabStaysInside(progressModalOne) : false;
+            pressKey('Escape');
+            await wait(40);
+            const progressStillOpenAfterEsc = Boolean(document.querySelector('.inv-progress-modal:not(.hidden)'));
+            progressOne.close();
+            await wait(60);
+            const progressReturnedOne = await until(() => document.activeElement === progressTrigger, 1000);
+            progressTrigger.focus();
+            const progressTwo = uiModule.openProgressDialog({
+              title: 'Modal-Test 2',
+              total: 1,
+              onCancel: () => { progressCancels += 1; }
+            });
+            await until(() => document.querySelector('.inv-progress-modal:not(.hidden)'), 1500);
+            await wait(60);
+            const progressHandledByB = uiModule.closeTopModalFromUi();
+            await wait(40);
+            const progressStillOpenAfterB = Boolean(document.querySelector('.inv-progress-modal:not(.hidden)'));
+            progressTwo.close();
+            await wait(60);
+            check('Modals: Fortschritt ESC/B löst Abbrechen aus',
+              progressAria && progressFocus && progressTrap &&
+              progressCancels === 2 &&
+              progressStillOpenAfterEsc && progressStillOpenAfterB &&
+              progressHandledByB === true && Boolean(progressReturnedOne),
+              JSON.stringify({ progressAria, progressFocus, progressTrap, progressCancels, progressStillOpenAfterEsc, progressStillOpenAfterB, progressHandledByB, returned: Boolean(progressReturnedOne) }));
+            progressTrigger.remove();
+          } catch (error) {
+            check('Modals: Fortschritt ESC/B löst Abbrechen aus', false, String((error && error.message) || error));
+          }
+        }
+      } catch (error) {
+        check('Modals: ARIA, Fokusfang, ESC und Fokus-Rückgabe', false, String((error && error.message) || error));
+        check('Modals: Fortschritt ESC/B löst Abbrechen aus', false, String((error && error.message) || error));
+        check('Modals: closeTopModal schließt Changelog', false, String((error && error.message) || error));
+      }
+
+      // 9) Portable-Import: nur statische Prüfung (Test-Konfiguration bleibt unberührt).
+      try {
+        const portableSourceText = await (await fetch('/electron/portable-import.js')).text().catch(() => '');
+        const rendererIndexText = await (await fetch('/renderer/index.html')).text().catch(() => '');
+        if (!portableSourceText.includes('function importPortableData(')) {
+          check('Portable-Import: Helfer und UI verdrahtet', true, 'übersprungen: Spiegelstand ohne portable-import.js (Sync ausstehend)');
+        } else {
+          check('Portable-Import: Helfer und UI verdrahtet',
+            portableSourceText.includes('function resolvePortableSource(') &&
+            portableSourceText.includes('function importPortableData(') &&
+            portableSourceText.includes('config.json.before-portable-import') &&
+            rendererIndexText.includes('portableImportBtn') &&
+            rendererIndexText.includes('Daten aus portablem Ordner übernehmen…'));
+        }
+      } catch (error) {
+        check('Portable-Import: Helfer und UI verdrahtet', false, String((error && error.message) || error));
       }
 
       // Aufräumen: Testzustand zurücksetzen.

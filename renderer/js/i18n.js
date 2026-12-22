@@ -92,7 +92,18 @@
     [/^(\d+) Aktivitäten$/, '$1 activities'],
     [/^angemeldet als (.+)$/, 'signed in as $1'],
     [/^Alles aktuell \((.+)\)$/, 'Everything up to date ($1)'],
-    [/^Version (.+) verfügbar$/, 'Version $1 available']
+    [/^Version (.+) verfügbar$/, 'Version $1 available'],
+    // Aufräum-Schutzregeln, Verlaufsgruppen und Auto-Abgleich
+    [/^(\d+) Item$/, '$1 item'],
+    [/^(\d+) Items$/, '$1 items'],
+    [/^Letzter Auto-Abgleich: ([^·]+)$/, 'Last auto sync: $1'],
+    [/^(\d+) neue Poststelle$/, '$1 new postmaster item'],
+    [/^(\d+) neue Poststellen$/, '$1 new postmaster items'],
+    [/^1 neues Item$/, '1 new item'],
+    [/^(\d+) neue Items$/, '$1 new items'],
+    [/^(\d+) verschoben$/, '$1 moved'],
+    [/^(\d+) entfernt$/, '$1 removed'],
+    [/^(\d+) geändert$/, '$1 changed']
   ];
   const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'CODE', 'PRE']);
   const SKIP_SELECTOR = [
@@ -178,6 +189,16 @@
     'Wunschliste': 'Wishlist',
     'Duplikate': 'Duplicates',
     'Poststelle': 'Postmaster',
+    'Favoriten behalten': 'Keep favorites',
+    'In Loadouts verwendete Items behalten': 'Keep items used in loadouts',
+    'Gruppe rückgängig': 'Undo group',
+    'Teilweise': 'Partial',
+    'Gruppe konnte nicht vollständig rückgängig gemacht werden.': 'Group could not be fully undone.',
+    'Aufklappen': 'Expand',
+    'Einklappen': 'Collapse',
+    'Letzter Auto-Abgleich': 'Last auto sync',
+    'Auto-Abgleich': 'Auto sync',
+    'keine Änderungen': 'no changes',
     'Beutetasche': 'Backpack',
     'Anlegen': 'Equip',
     'Lagern': 'Store',

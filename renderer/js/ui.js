@@ -194,6 +194,24 @@ export function toast(message, kind = 'info', duration = 3400, force = false, ac
   /** @type {any} */ (item)._toastTimer = timer;
 }
 
+// Eintrag nur in der Benachrichtigungs-Historie ergänzen, ohne einen
+// sichtbaren Toast zu erzeugen (z. B. stiller Auto-Abgleich).
+export function addNotificationHistory(message, kind = 'info', at = Date.now()) {
+  const text = String(message == null ? '' : message).trim();
+  if (!text) return null;
+  const notification = {
+    id: ++notificationSeq,
+    message: text,
+    kind,
+    category: notificationCategory(text),
+    at: Number(at) || Date.now()
+  };
+  notificationHistory.unshift(notification);
+  if (notificationHistory.length > 50) notificationHistory.length = 50;
+  notifyHistoryChanged();
+  return notification;
+}
+
 export function getNotificationHistory() {
   return notificationHistory.slice();
 }
@@ -352,20 +370,259 @@ export function initNotificationCenter() {
   render();
 }
 
-export function modalOpen(modal) {
-  if (!modal) return;
-  modal.classList.remove('hidden');
-  document.body.classList.add('modal-open');
-  const focusable = modal.querySelector('button, input, select, [tabindex]');
-  if (focusable) setTimeout(() => focusable.focus(), 30);
+// ------------------------------------------------------------
+// Gemeinsamer Modal-Stack: Fokusfang, Fokus-Rückgabe, ESC, ARIA
+// ------------------------------------------------------------
+const modalStack = [];
+const modalMeta = new WeakMap();
+let modalTitleSeq = 0;
+const MODAL_FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function modalEntryVisible(entry) {
+  if (!entry || !entry.modal || !entry.modal.isConnected) return false;
+  const meta = modalMeta.get(entry.modal) || {};
+  if (meta.openClass) return entry.modal.classList.contains(meta.openClass) && !entry.modal.classList.contains('hidden');
+  return !entry.modal.classList.contains('hidden') && !entry.modal.hidden;
 }
 
-export function modalClose(modal) {
-  if (!modal) return;
-  modal.classList.add('hidden');
-  if (!document.querySelector('.modal:not(.hidden)')) {
+function pruneModalStack() {
+  for (let index = modalStack.length - 1; index >= 0; index -= 1) {
+    if (!modalEntryVisible(modalStack[index])) modalStack.splice(index, 1);
+  }
+  if (!modalStack.length && typeof document !== 'undefined' && document.body) {
     document.body.classList.remove('modal-open');
   }
+}
+
+function topModalEntry() {
+  pruneModalStack();
+  return modalStack.length ? modalStack[modalStack.length - 1] : null;
+}
+
+export function hasOpenModal() {
+  return Boolean(topModalEntry());
+}
+
+function modalFocusables(modal) {
+  if (!modal) return [];
+  return [...modal.querySelectorAll(MODAL_FOCUSABLE_SELECTOR)].filter((element) => {
+    if (!element || element.disabled) return false;
+    if (element.hidden || element.getAttribute('aria-hidden') === 'true') return false;
+    if (element.closest && element.closest('.hidden, [hidden]')) return false;
+    if (typeof element.getClientRects === 'function') {
+      const rects = element.getClientRects();
+      if (!rects || rects.length === 0) return false;
+    }
+    return true;
+  });
+}
+
+function focusModalElement(element) {
+  if (!element || typeof element.focus !== 'function') return false;
+  try {
+    element.focus({ preventScroll: true });
+    return true;
+  } catch (error) {
+    try { element.focus(); return true; } catch (innerError) { return false; }
+  }
+}
+
+function focusInitialModalElement(modal, options = {}) {
+  if (!modal) return;
+  const candidates = [];
+  if (options.initialFocus) {
+    try { candidates.push(modal.querySelector(options.initialFocus)); } catch (error) { /* egal */ }
+  }
+  candidates.push(modal.querySelector('[autofocus]'));
+  candidates.push(modal.querySelector('.btn.primary:not([disabled])'));
+  const target = candidates.find((element) => element && !element.disabled && (!element.closest || !element.closest('.hidden, [hidden]')))
+    || modalFocusables(modal)[0];
+  if (target && focusModalElement(target)) return;
+  if (!modal.hasAttribute('tabindex')) modal.setAttribute('tabindex', '-1');
+  focusModalElement(modal);
+}
+
+function focusBackToElement(element) {
+  if (!element || !element.isConnected || typeof element.focus !== 'function') return false;
+  if (element.closest && element.closest('.hidden, [hidden]')) return false;
+  return focusModalElement(element);
+}
+
+export function wireModalA11y(modal, options = {}) {
+  if (!modal || typeof modal.setAttribute !== 'function') return modal;
+  if (!modal.hasAttribute('role')) modal.setAttribute('role', 'dialog');
+  if (!modal.hasAttribute('aria-modal')) modal.setAttribute('aria-modal', 'true');
+  if (options.labelledBy) modal.setAttribute('aria-labelledby', options.labelledBy);
+  if (!modal.hasAttribute('aria-labelledby') && !modal.hasAttribute('aria-label')) {
+    const heading = modal.querySelector('h1, h2, h3, h4, [data-modal-title]');
+    if (heading) {
+      if (!heading.id) heading.id = `d2ModalTitle-${++modalTitleSeq}`;
+      modal.setAttribute('aria-labelledby', heading.id);
+    }
+  }
+  return modal;
+}
+
+export function modalOpen(modal, options = {}) {
+  if (!modal) return;
+  pruneModalStack();
+  const meta = modalMeta.get(modal) || {};
+  if (options.onEscape !== undefined) meta.onEscape = options.onEscape;
+  if (options.openClass !== undefined) meta.openClass = options.openClass;
+  modalMeta.set(modal, meta);
+  if (!options.skipAria) wireModalA11y(modal, options);
+
+  const existing = modalStack.find((entry) => entry.modal === modal);
+  if (existing) {
+    const index = modalStack.indexOf(existing);
+    if (index >= 0) modalStack.splice(index, 1);
+    existing.onEscape = options.onEscape !== undefined ? options.onEscape : existing.onEscape;
+    modalStack.push(existing);
+  } else {
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const previousFocus = active && active !== document.body && !modal.contains(active) ? active : null;
+    modalStack.push({
+      modal,
+      previousFocus,
+      onEscape: options.onEscape !== undefined ? options.onEscape : (meta.onEscape || null)
+    });
+  }
+  modal.classList.remove('hidden');
+  if (options.openClass) modal.classList.add(options.openClass);
+  if (typeof document !== 'undefined' && document.body) document.body.classList.add('modal-open');
+  setTimeout(() => {
+    const top = topModalEntry();
+    if (!top || top.modal !== modal) return;
+    focusInitialModalElement(modal, options);
+  }, 30);
+}
+
+export function modalClose(modal, options = {}) {
+  if (!modal) return;
+  const index = modalStack.findIndex((entry) => entry.modal === modal);
+  const entry = index >= 0 ? modalStack[index] : null;
+  const wasTop = index >= 0 && index === modalStack.length - 1;
+  if (index >= 0) modalStack.splice(index, 1);
+  const meta = modalMeta.get(modal) || {};
+  const openClass = options.openClass || meta.openClass || '';
+  if (openClass) modal.classList.remove(openClass);
+  else modal.classList.add('hidden');
+  if (!modalStack.length && typeof document !== 'undefined' && !document.querySelector('.modal:not(.hidden)')) {
+    document.body.classList.remove('modal-open');
+  }
+  if (wasTop) {
+    const target = entry && entry.previousFocus;
+    setTimeout(() => {
+      if (target && focusBackToElement(target)) return;
+      const top = topModalEntry();
+      if (top) focusInitialModalElement(top.modal, {});
+    }, 0);
+  }
+}
+
+// Schließt bzw. bricht das oberste registrierte Modal ab (ESC/Controller-B).
+export function closeTopModalFromUi() {
+  const entry = topModalEntry();
+  if (!entry) return false;
+  if (typeof entry.onEscape === 'function') {
+    try { entry.onEscape(); } catch (error) { /* egal */ }
+  } else {
+    modalClose(entry.modal);
+  }
+  return true;
+}
+
+// Bestätigungsdialog für Module ohne eigenes Confirm-Markup.
+export function confirmDialog(options = {}) {
+  return new Promise((resolve) => {
+    if (typeof document === 'undefined' || !document.body) {
+      resolve(false);
+      return;
+    }
+    const title = String(options.title || 'Bestätigen');
+    const lines = Array.isArray(options.lines)
+      ? options.lines
+      : (options.message ? [String(options.message)] : []);
+    const confirmLabel = String(options.confirmLabel || 'OK');
+    const cancelLabel = String(options.cancelLabel || 'Abbrechen');
+    const danger = options.danger === true;
+    const modal = document.createElement('div');
+    modal.className = 'modal hidden';
+    const titleId = `d2ConfirmTitle-${++modalTitleSeq}`;
+    modal.innerHTML = `<div class="modal-card" style="max-width:480px;width:min(92vw,480px)">
+      <header class="modal-head">
+        <div><h2 id="${titleId}">${escapeHtml(title)}</h2></div>
+      </header>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:8px;padding:8px 0">
+        ${lines.map((line) => `<p style="margin:0;color:#cfd7e3;font-size:12px">${escapeHtml(line)}</p>`).join('')}
+        <div class="field-actions-row" style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
+          <button type="button" class="btn ghost" data-confirm-cancel>${escapeHtml(cancelLabel)}</button>
+          <button type="button" class="btn ${danger ? 'danger' : 'primary'}" data-confirm-ok>${escapeHtml(confirmLabel)}</button>
+        </div>
+      </div>
+    </div>`;
+    document.body.appendChild(modal);
+    let done = false;
+    const close = (value) => {
+      if (done) return;
+      done = true;
+      modalClose(modal);
+      if (modal.parentNode) modal.parentNode.removeChild(modal);
+      resolve(value);
+    };
+    modal.addEventListener('click', (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (event.target === modal || (target && target.closest('[data-confirm-cancel]'))) close(false);
+      else if (target && target.closest('[data-confirm-ok]')) close(true);
+    });
+    modalOpen(modal, {
+      onEscape: () => close(false),
+      labelledBy: titleId,
+      initialFocus: '[data-confirm-cancel]'
+    });
+  });
+}
+
+function onGlobalModalKeydown(event) {
+  const entry = topModalEntry();
+  if (!entry) return;
+  const key = event.key;
+  if ((key === 'Escape' || key === 'Esc') && !event.isComposing && event.keyCode !== 229) {
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+    if (typeof entry.onEscape === 'function') {
+      try { entry.onEscape(); } catch (error) { /* egal */ }
+    } else {
+      modalClose(entry.modal);
+    }
+    return;
+  }
+  if (key === 'Tab') {
+    const modal = entry.modal;
+    const focusables = modalFocusables(modal);
+    if (!focusables.length) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      focusInitialModalElement(modal, {});
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    const activeIndex = focusables.indexOf(active);
+    const nextIndex = activeIndex < 0
+      ? (event.shiftKey ? focusables.length - 1 : 0)
+      : (activeIndex + (event.shiftKey ? -1 : 1) + focusables.length) % focusables.length;
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+    focusModalElement(focusables[nextIndex] || first || last);
+  }
+}
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('keydown', onGlobalModalKeydown, true);
 }
 
 // Wiederverwendbarer Fortschritts-Dialog für längere Sammelaktionen.
@@ -450,14 +707,7 @@ export function openProgressDialog(options = {}) {
     event.preventDefault();
     requestCancel();
   });
-  const onKey = (event) => {
-    if (event.key !== 'Escape' || closed) return;
-    event.preventDefault();
-    event.stopPropagation();
-    requestCancel();
-  };
-  document.addEventListener('keydown', onKey, true);
-  modalOpen(modal);
+  modalOpen(modal, { onEscape: requestCancel, initialFocus: '[data-progress-cancel]' });
   render();
 
   return {
@@ -476,7 +726,6 @@ export function openProgressDialog(options = {}) {
     close() {
       if (closed) return;
       closed = true;
-      document.removeEventListener('keydown', onKey, true);
       modalClose(modal);
       if (modal.parentNode) modal.parentNode.removeChild(modal);
     }

@@ -78,7 +78,8 @@ const ALL = [
   { script: 'test:settings', label: 'Einstellungen (E2E)', timeout: 600000, slow: true },
   { script: 'test:axe', label: 'axe-Audit', timeout: 600000, slow: true },
   { script: 'test:dialogs', label: 'Dialog-Snapshots', timeout: 600000, slow: true },
-  { script: 'test:visual', label: 'Visuell/Perf', timeout: 600000, slow: true }
+  { script: 'test:visual', label: 'Visuell/Perf', timeout: 600000, slow: true },
+  { script: 'test:en-visual', label: 'EN-Visual/Layout', timeout: 600000, slow: true }
 ];
 
 const steps = ALL.filter((step) => {
@@ -106,9 +107,13 @@ for (const step of steps) {
   const output = `${result.stdout || ''}${result.stderr || ''}`.trim();
   const ok = result.status === 0;
   const timedOut = result.error && result.error.code === 'ETIMEDOUT';
-  results.push({ ...step, ok, ms, timedOut, output });
+  const retryLines = output.split(/\r?\n/).map((line) => line.trim()).filter((line) => /^WIEDERHOLUNG:/i.test(line));
+  const retrySummary = output.match(/^Wiederholungen:\s*(\d+)\s*$/m);
+  const retries = retrySummary ? Number(retrySummary[1]) : retryLines.length;
+  results.push({ ...step, ok, ms, timedOut, output, retries, retryLines });
   const summary = ok ? 'OK' : timedOut ? 'Zeitüberschreitung' : `FEHLER (${result.status})`;
-  process.stdout.write(`    ${summary} · ${(ms / 1000).toFixed(1)} s\n`);
+  process.stdout.write(`    ${summary} · ${(ms / 1000).toFixed(1)} s · Wiederholungen: ${retries}\n`);
+  for (const line of retryLines) process.stdout.write(`      ${line}\n`);
 }
 
 const failed = results.filter((result) => !result.ok);
@@ -124,11 +129,19 @@ const report = [
   `Dauer: ${((Date.now() - startedAll) / 1000).toFixed(1)} s  `,
   `Ergebnis: **${failed.length ? `${failed.length} von ${results.length} Schritten fehlgeschlagen` : `alle ${results.length} Schritte grün`}**`,
   '',
-  '| Schritt | Skript | Status | Dauer |',
-  '|---|---|---|---|',
-  ...results.map((result) => `| ${result.label} | ${result.node ? `\`node ${result.node}\`` : `\`npm run ${result.script}\``} | ${result.ok ? '✅' : result.timedOut ? '⏱️' : '❌'} | ${(result.ms / 1000).toFixed(1)} s |`),
+  '| Schritt | Skript | Status | Dauer | Wiederholungen |',
+  '|---|---|---|---|---|',
+  ...results.map((result) => `| ${result.label} | ${result.node ? `\`node ${result.node}\`` : `\`npm run ${result.script}\``} | ${result.ok ? '✅' : result.timedOut ? '⏱️' : '❌'} | ${(result.ms / 1000).toFixed(1)} s | ${result.retries} |`),
   ''
 ];
+const retried = results.filter((result) => result.retries > 0 || result.retryLines.length > 0);
+if (retried.length) {
+  report.push('## Wiederholungen', '');
+  for (const result of retried) {
+    report.push(`### ${result.label} (${result.node ? `node ${result.node}` : `npm run ${result.script}`}) – ${result.retries} Wiederholung(en)`, '');
+    if (result.retryLines.length) report.push('```', ...result.retryLines, '```', '');
+  }
+}
 if (failed.length) {
   report.push('## Fehlschläge', '');
   for (const result of failed) {

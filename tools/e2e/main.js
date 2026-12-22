@@ -16,6 +16,29 @@ function log(line) {
   fs.appendFileSync(LOG, `[${new Date().toISOString()}] ${line}\n`);
 }
 
+// Isolierter Test-userData-Ordner für deterministische EN-Aufnahmen.
+// Wird vom Aufrufer (tools/en-visual-test.js) als temporärer Ordner
+// angelegt und nach dem Lauf wieder entfernt.
+if (process.env.INV_USER_DATA) {
+  try {
+    fs.mkdirSync(process.env.INV_USER_DATA, { recursive: true });
+    app.setPath('userData', process.env.INV_USER_DATA);
+    log('userData ' + process.env.INV_USER_DATA);
+  } catch (error) {
+    log('user-data-fehler ' + (error && error.message));
+  }
+}
+
+function readHarnessUiLanguage() {
+  try {
+    const configPath = path.join(app.getPath('userData'), 'config.json');
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    return config && config.appearance && config.appearance.uiLanguage === 'en' ? 'en' : 'de';
+  } catch (error) {
+    return 'de';
+  }
+}
+
 process.on('uncaughtException', (error) => log('UNCAUGHT ' + (error && error.stack)));
 app.commandLine.appendSwitch('no-sandbox');
 app.disableHardwareAcceleration();
@@ -29,7 +52,7 @@ app.disableHardwareAcceleration();
 // während der Aufnahme auf die feste Inhaltsgröße emuliert.
 // Fester Device-Scale-Faktor 1: unabhängig von der DPI-Skalierung des
 // Hosts (z. B. 125 %/150 % lokal vs. 100 % auf einem CI-Runner).
-const VISUAL_CAPTURE = Boolean(process.env.INV_SCREENSHOT || process.env.INV_PAGE_SHOTS || process.env.INV_DIALOG_SHOTS);
+const VISUAL_CAPTURE = Boolean(process.env.INV_SCREENSHOT || process.env.INV_PAGE_SHOTS || process.env.INV_DIALOG_SHOTS || process.env.INV_EN_SHOTS);
 const DETERMINISTIC_DISPLAY = VISUAL_CAPTURE || Boolean(process.env.INV_TV_AUDIT || process.env.INV_TV_PROBE);
 if (DETERMINISTIC_DISPLAY) app.commandLine.appendSwitch('force-device-scale-factor', '1');
 // Feste Inhaltsgröße für Snapshots/Audits (entspricht der bisherigen
@@ -45,6 +68,171 @@ const MIME = {
   '.json': 'application/json; charset=utf-8'
 };
 
+// --- Statische EN-Harness-Seiten (HUD/Einstellungen) ------------------
+// Nutzt das echte Markup und die echten Stylesheets aus renderer/,
+// aber ohne app.js (kein Electron-API-Bedarf) und mit fester Sprache.
+// Skripte werden als eigene Route ausgeliefert, weil die CSP der echten
+// index.html nur 'self' erlaubt.
+function buildEnHarnessScript(kind) {
+  const common = `
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const applyEnglish = async () => {
+  for (let i = 0; i < 120 && !(window.i18n && window.__I18N_EN__); i += 1) await wait(50);
+  if (window.i18n) {
+    window.i18n.setLanguage('en');
+    await wait(400);
+    if (typeof window.i18n.apply === 'function') window.i18n.apply();
+    await wait(150);
+  }
+};`;
+  if (kind === 'hud') {
+    return `import { createOverlayHud } from '/renderer/js/overlay-hud.js';
+import { openControllerHelp, closeControllerHelp } from '/renderer/js/controller-help.js';
+${common}
+(async () => {
+  document.body.classList.add('mode-overlay', 'anim-none');
+  const setText = (id, value) => { const el = document.getElementById(id); if (el) el.textContent = value; };
+  for (const id of ['overlayWeekly', 'overlayActivity', 'overlayChampion', 'overlayVault']) document.getElementById(id)?.removeAttribute('hidden');
+  setText('overlayReset', '05:00');
+  setText('overlayWeeklyReset', '3T 12:00');
+  setText('overlaySessionTime', '0:42');
+  setText('overlayStopwatchTime', '0:00');
+  setText('overlayActivityText', 'Nightfall');
+  setText('overlayChampionValue', '3/3');
+  setText('overlayVaultValue', '374/500');
+  setText('miniReset', '05:00');
+  setText('miniChecklist', '0/22');
+  setText('miniXur', '–');
+  const cfg = {
+    gamepad: {
+      bindings: { click: 0, back: 1, reload: 2, precision: 6, categoryPrev: 4, categoryNext: 5, settings: 8, hide: 9, notes: -1, hud: -1 },
+      combo: [10, 11]
+    },
+    overlay: {
+      chipOrder: ['clock', 'weekly', 'stopwatch', 'session', 'activity', 'champion', 'vault', 'minidash'],
+      showItems: {},
+      hudScale: 'm',
+      chipStyles: {},
+      chipRules: {},
+      chipZones: {},
+      chipGaps: {},
+      hudAutoProfile: false,
+      profiles: []
+    }
+  };
+  const hud = createOverlayHud({
+    getConfig: () => cfg,
+    setConfig: (patch) => { if (patch && patch.overlay) Object.assign(cfg.overlay, patch.overlay); },
+    liveActivityName: () => 'Nightfall'
+  });
+  hud.toggle(true);
+  await applyEnglish();
+  await wait(200);
+  window.__enOpenHelp = () => openControllerHelp(() => cfg);
+  window.__enCloseHelp = () => closeControllerHelp();
+  window.__EN_READY__ = true;
+})();`;
+  }
+  return `(async () => {
+${common}
+  document.body.classList.add('anim-none');
+  const modal = document.querySelector('#settingsModal');
+  if (!modal) throw new Error('settingsModal fehlt');
+  modal.classList.remove('hidden', 'settings-simple');
+  document.body.classList.add('modal-open');
+  for (const tab of modal.querySelectorAll('[data-settings-tab]')) {
+    tab.classList.toggle('active', tab.dataset.settingsTab === 'security');
+  }
+  for (const panel of modal.querySelectorAll('[data-settings-panel]')) {
+    panel.classList.toggle('active', panel.dataset.settingsPanel === 'security');
+  }
+  const btn = modal.querySelector('#portableImportBtn');
+  const activeDetails = btn && btn.closest('details');
+  for (const details of modal.querySelectorAll('details.settings-group')) details.open = details === activeDetails;
+  if (activeDetails) activeDetails.open = true;
+  await applyEnglish();
+  if (btn) btn.scrollIntoView({ block: 'center' });
+  await wait(250);
+  window.__EN_READY__ = true;
+})();`;
+}
+
+function buildEnHarnessPage(kind) {
+  let html = fs.readFileSync(path.join(ROOT, 'renderer', 'index.html'), 'utf8');
+  html = html.replace('<script type="module" src="js/app.js"></script>', '');
+  html = html.replace('<head>', '<head>\n  <base href="/renderer/">');
+  html = html.replace('</body>', `<script type="module" src="/renderer/__en-${kind}.js"></script>\n</body>`);
+  return html;
+}
+
+const EN_AUDIT_SELECTORS = {
+  inventory: ['#inventoryView .inventory-view-head button', '.inventory-toolbar button', '.dinv-tab', '.inventory-toolbar select', '.inventory-toolbar input', '.inventory-toolbar'],
+  cleanup: ['#inventoryCleanupModal .modal-card', '#inventoryCleanupModal button', '#inventoryCleanupModal label', '#inventoryCleanupModal .check-row', '#inventoryCleanupModal select', '#inventoryCleanupModal input[type="number"]'],
+  history: ['#inventoryHistoryModal .modal-card', '#inventoryHistoryModal button', '#inventoryHistoryModal .inv-history-row', '#inventoryHistoryModal .inv-history-entry'],
+  hud: ['#overlayBar button', '#overlayBar .overlay-clock', '#overlayBar .overlay-weekly', '#overlayBar .overlay-stopwatch', '#overlayBar .overlay-session', '#overlayBar .overlay-activity', '#overlayBar .overlay-champion', '#overlayBar .overlay-vault', '#overlayBar .overlay-minidash', '#overlayBar .overlay-focus', '#hudEditorPanel button', '#hudEditorPanel select', '#hudEditorPanel .hud-chip-row', '#hudEditorPanel .hud-chip-name'],
+  help: ['#controllerHelpModal .modal-card', '#controllerHelpModal button', '#controllerHelpModal .controller-help-row', '#controllerHelpModal .controller-help-key', '#controllerHelpModal .controller-help-action'],
+  settings: ['#settingsModal .modal-card', '#settingsModal .settings-tab', '#settingsModal button', '#settingsModal .settings-search-row input', '#settingsModal .settings-panel.active .field-hint']
+};
+
+async function auditEnView(win, view) {
+  const selectors = JSON.stringify(EN_AUDIT_SELECTORS[view] || []);
+  const expression = `(() => {
+    const view = ${JSON.stringify(view)};
+    const selectors = ${selectors};
+    const issues = [];
+    const tol = 2;
+    const vw = window.innerWidth;
+    const isVisible = (el) => {
+      if (!el) return false;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) return false;
+      const style = getComputedStyle(el);
+      return style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) > 0.01;
+    };
+    const describe = (el) => {
+      const id = el.id ? '#' + el.id : '';
+      const cls = typeof el.className === 'string' && el.className.trim()
+        ? '.' + el.className.trim().split(/\\s+/).slice(0, 2).join('.')
+        : '';
+      return el.tagName.toLowerCase() + id + cls + ' "' + String(el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 44) + '"';
+    };
+    const seen = new Set();
+    let checked = 0;
+    for (const selector of selectors) {
+      for (const el of document.querySelectorAll(selector)) {
+        if (seen.has(el) || !isVisible(el)) continue;
+        seen.add(el);
+        checked += 1;
+        const rect = el.getBoundingClientRect();
+        if (rect.left < -1 || rect.right > vw + 1) {
+          issues.push(view + ': außerhalb Viewport (' + Math.round(rect.left) + '..' + Math.round(rect.right) + ' von ' + vw + 'px): ' + describe(el));
+        }
+        if (el.matches('button, .dinv-tab, .settings-tab, .check-row, .overlay-clock, .overlay-weekly, .overlay-stopwatch, .overlay-session, .overlay-activity, .overlay-champion, .overlay-vault, .overlay-minidash, .overlay-focus, .hud-chip-name, .inv-history-row, .inv-history-entry, .controller-help-key, .controller-help-action')) {
+          if (el.scrollWidth > el.clientWidth + tol) {
+            issues.push(view + ': Text abgeschnitten (scrollWidth ' + el.scrollWidth + ' > clientWidth ' + el.clientWidth + '): ' + describe(el));
+          }
+        }
+        const container = el.closest('.modal-card, #overlayBar, #hudEditorPanel, .inventory-view-head, .inventory-toolbar, .settings-nav');
+        if (container && container !== el && isVisible(container)) {
+          const box = container.getBoundingClientRect();
+          if (rect.left < box.left - tol || rect.right > box.right + tol) {
+            issues.push(view + ': außerhalb Container: ' + describe(el));
+          }
+        }
+      }
+    }
+    if (document.documentElement.scrollWidth > vw + tol || document.body.scrollWidth > vw + tol) {
+      issues.push(view + ': horizontaler Seitenüberlauf (' + Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) + 'px > ' + vw + 'px)');
+    }
+    return { view: view, checked: checked, issues: Array.from(new Set(issues)).slice(0, 30) };
+  })()`;
+  return win.webContents.executeJavaScript(expression).catch((error) => ({
+    view,
+    checked: 0,
+    issues: [`${view}: Audit-Fehler: ${String((error && error.message) || error)}`]
+  }));
+}
+
 function resolveFile(urlPath) {
   if (urlPath === '/' || urlPath === '/index.html') return path.join(TEMP, 'index.html');
   if (urlPath.startsWith('/__test/')) return path.join(TEMP, urlPath.slice('/__test/'.length));
@@ -53,6 +241,28 @@ function resolveFile(urlPath) {
 
 const server = http.createServer((req, res) => {
   const clean = decodeURIComponent(String(req.url || '/').split('?')[0]);
+  if (clean === '/__en-hud' || clean === '/__en-settings') {
+    try {
+      const html = buildEnHarnessPage(clean === '/__en-hud' ? 'hud' : 'settings');
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(html);
+    } catch (error) {
+      log('en-page-fehler ' + (error && error.message));
+      res.writeHead(500); res.end('error');
+    }
+    return;
+  }
+  if (clean === '/renderer/__en-hud.js' || clean === '/renderer/__en-settings.js') {
+    try {
+      const script = buildEnHarnessScript(clean.endsWith('hud.js') ? 'hud' : 'settings');
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
+      res.end(script);
+    } catch (error) {
+      log('en-script-fehler ' + (error && error.message));
+      res.writeHead(500); res.end('error');
+    }
+    return;
+  }
   const file = resolveFile(clean);
   if (!file.startsWith(TEMP) && !file.startsWith(ROOT)) { res.writeHead(403); res.end('no'); return; }
   fs.readFile(file, (error, buffer) => {
@@ -72,7 +282,7 @@ function finish(code, info) {
   app.exit(code);
 }
 
-setTimeout(() => finish(1, { ok: false, error: 'Watchdog: kein Ergebnis nach 130s' }), 130000);
+setTimeout(() => finish(1, { ok: false, error: 'Watchdog: kein Ergebnis nach 170s' }), process.env.INV_EN_SHOTS ? 170000 : 130000);
 
 // --- Deterministische visuelle Aufnahmen ------------------------------
 // Nur für die Screenshot-Pfade (INV_SCREENSHOT, INV_PAGE_SHOTS,
@@ -593,6 +803,175 @@ app.whenReady().then(() => {
       log('tv-probe ' + process.env.INV_TV_PROBE);
     } catch (error) {
       log('tv-probe-fehler ' + (error && error.message));
+    }
+  }
+  if (process.env.INV_EN_SHOTS && result && result.ok) {
+    try {
+      const dir = process.env.INV_EN_SHOTS;
+      fs.mkdirSync(dir, { recursive: true });
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const configuredLanguage = readHarnessUiLanguage();
+      log('en-language ' + configuredLanguage);
+      if (configuredLanguage !== 'en') throw new Error('config.json appearance.uiLanguage muss "en" sein (gefunden: ' + configuredLanguage + ').');
+      showForCapture(win);
+      const audit = [];
+      const checks = [];
+      const checkEn = (name, ok, detail) => {
+        checks.push({ name, ok: Boolean(ok), detail: String(detail == null ? '' : detail).slice(0, 160) });
+        log('en-check ' + name + ' ' + (ok ? 'OK' : 'FEHLER') + ' ' + String(detail == null ? '' : detail));
+      };
+      const shot = async (name) => {
+        const png = await captureSnapshot(win, 'en-' + name);
+        fs.writeFileSync(path.join(dir, name + '.png'), png);
+        log('en-shot ' + name);
+      };
+      const auditView = async (view) => {
+        const info = await auditEnView(win, view);
+        audit.push(info);
+        log('en-audit ' + JSON.stringify(info));
+      };
+      await win.webContents.executeJavaScript("window.i18n && window.i18n.setLanguage('en'); true").catch(() => {});
+      await wait(700);
+      await win.webContents.executeJavaScript("window.i18n && window.i18n.apply && window.i18n.apply(); true").catch(() => {});
+      // Für die EN-Aufnahmen die echten App-Stylesheets nachladen (die
+      // reduzierte E2E-Testseite lädt sonst nur tools.css).
+      await win.webContents.executeJavaScript(`(() => {
+        for (const href of ['/renderer/styles.css', '/renderer/dashboard.css', '/renderer/theme.css', '/renderer/brand.css']) {
+          if (document.querySelector('link[data-en-css="' + href + '"]')) continue;
+          const link = document.createElement('link');
+          link.rel = 'stylesheet';
+          link.href = href;
+          link.dataset.enCss = href;
+          document.head.appendChild(link);
+        }
+        return true;
+      })()`).catch(() => {});
+      await wait(600);
+      checkEn('language applied', await win.webContents.executeJavaScript("document.documentElement.lang === 'en'").catch(() => false), await win.webContents.executeJavaScript("document.documentElement.lang").catch(() => ''));
+
+      // Inventar: Toolbar/Kopf mit "Clean up" und "History".
+      // Harness-Fixture: Kopfzeile darf in der Testseite umbrechen (im
+      // echten UI stehen die Zusatz-Controls in einer eigenen Toolbar).
+      await win.webContents.executeJavaScript(`(() => {
+        if (!document.getElementById('enHarnessWrapStyle')) {
+          const style = document.createElement('style');
+          style.id = 'enHarnessWrapStyle';
+          style.textContent = '#inventoryView .inventory-view-head { flex-wrap: wrap; } #inventoryView .inventory-head-controls { flex: 1 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; } #inventoryView .inventory-toolbar { flex-wrap: wrap; }';
+          document.head.appendChild(style);
+        }
+        document.querySelectorAll('.inv-popup-close').forEach((button) => button.click());
+        document.querySelectorAll('.cmd-palette:not(.hidden) [aria-label="Schließen"]').forEach((button) => button.click());
+        document.querySelector('#inventoryBtn')?.click();
+        document.querySelector('.dinv-tab[data-tab="inventory"]')?.click();
+        return true;
+      })()`).catch(() => {});
+      await wait(800);
+      await win.webContents.executeJavaScript("window.i18n && window.i18n.apply && window.i18n.apply(); true").catch(() => {});
+      await wait(200);
+      const invText = await win.webContents.executeJavaScript(`(() => ({
+        cleanup: String(document.querySelector('#inventoryCleanupBtn')?.textContent || '').trim(),
+        history: String(document.querySelector('#inventoryHistoryBtn')?.textContent || '').trim()
+      }))()`).catch(() => ({}));
+      checkEn('inventory cleanup button EN', /clean up/i.test(invText.cleanup), invText.cleanup);
+      checkEn('inventory history button EN', /history/i.test(invText.history), invText.history);
+      await shot('inventory');
+      await auditView('inventory');
+
+      // Aufräum-Modal mit den neuen Schutz-Checkboxen.
+      await win.webContents.executeJavaScript("document.querySelector('#inventoryCleanupBtn')?.click(); true").catch(() => {});
+      await wait(650);
+      await win.webContents.executeJavaScript("window.i18n && window.i18n.apply && window.i18n.apply(); true").catch(() => {});
+      await wait(250);
+      const cleanupInfo = await win.webContents.executeJavaScript(`(() => ({
+        title: String(document.querySelector('#invCleanupTitle')?.textContent || '').trim(),
+        text: String(document.querySelector('#inventoryCleanupModal')?.textContent || '')
+      }))()`).catch(() => ({}));
+      checkEn('cleanup modal EN', /clean up/i.test(cleanupInfo.title), cleanupInfo.title);
+      checkEn('cleanup favorites checkbox EN', /keep favorites/i.test(cleanupInfo.text), cleanupInfo.text.slice(0, 80));
+      checkEn('cleanup loadout checkbox EN', /keep items used in loadouts/i.test(cleanupInfo.text), cleanupInfo.text.slice(0, 120));
+      await shot('cleanup');
+      await auditView('cleanup');
+      await win.webContents.executeJavaScript("document.querySelector('#inventoryCleanupModal [data-cleanup-cancel]')?.click(); document.querySelector('#inventoryCleanupModal [data-cleanup-close]')?.click(); true").catch(() => {});
+      await wait(350);
+
+      // Verlauf mit Gruppen.
+      await win.webContents.executeJavaScript(`(() => {
+        const helper = window.__d2invTest && window.__d2invTest.history;
+        if (helper) { helper.clear(); helper.simulate(2); }
+        document.querySelector('#inventoryHistoryBtn')?.click();
+        return true;
+      })()`).catch(() => {});
+      await wait(550);
+      await win.webContents.executeJavaScript("window.i18n && window.i18n.apply && window.i18n.apply(); true").catch(() => {});
+      await wait(200);
+      const historyInfo = await win.webContents.executeJavaScript(`(() => ({
+        title: String(document.querySelector('#invHistoryTitle')?.textContent || '').trim(),
+        groups: document.querySelectorAll('#inventoryHistoryModal .inv-history-group').length
+      }))()`).catch(() => ({}));
+      checkEn('history modal EN', /history/i.test(historyInfo.title), historyInfo.title);
+      checkEn('history groups visible', Number(historyInfo.groups) >= 2, String(historyInfo.groups));
+      await shot('history');
+      await auditView('history');
+      await win.webContents.executeJavaScript("document.querySelector('#inventoryHistoryModal [data-history-close]')?.click(); true").catch(() => {});
+      await wait(300);
+
+      // Echte HUD-/Overlay-Leiste mit "?"-Hilfe und HUD-Editor.
+      await win.loadURL(`http://127.0.0.1:${port}/__en-hud`);
+      await win.webContents.executeJavaScript(FREEZE_CLOCK_SOURCE).catch(() => {});
+      let ready = false;
+      for (let i = 0; i < 100 && !ready; i += 1) {
+        ready = await win.webContents.executeJavaScript('Boolean(window.__EN_READY__)').catch(() => false);
+        if (!ready) await wait(100);
+      }
+      if (!ready) throw new Error('HUD-Seite nicht bereit.');
+      if (fixedViewportDebugger && fixedViewportDebugger.isAttached()) await applyFixedViewport(fixedViewportDebugger).catch(() => {});
+      await wait(350);
+      const helpLabel = await win.webContents.executeJavaScript("String(document.querySelector('#overlayControllerHelpBtn')?.getAttribute('title') || '')").catch(() => '');
+      checkEn('overlay help button EN', /controller help/i.test(helpLabel), helpLabel);
+      await shot('hud');
+      await auditView('hud');
+      await win.webContents.executeJavaScript("window.__enOpenHelp && window.__enOpenHelp(); true").catch(() => {});
+      await wait(550);
+      await win.webContents.executeJavaScript("window.i18n && window.i18n.apply && window.i18n.apply(); true").catch(() => {});
+      await wait(200);
+      const helpTitle = await win.webContents.executeJavaScript("String(document.querySelector('#controllerHelpTitle')?.textContent || '').trim()").catch(() => '');
+      checkEn('controller help modal EN', /controller help/i.test(helpTitle), helpTitle);
+      await shot('help');
+      await auditView('help');
+
+      // Echte Einstellungen (EN) mit neuem Portable-Import-Button.
+      await win.loadURL(`http://127.0.0.1:${port}/__en-settings`);
+      await win.webContents.executeJavaScript(FREEZE_CLOCK_SOURCE).catch(() => {});
+      ready = false;
+      for (let i = 0; i < 100 && !ready; i += 1) {
+        ready = await win.webContents.executeJavaScript('Boolean(window.__EN_READY__)').catch(() => false);
+        if (!ready) await wait(100);
+      }
+      if (!ready) throw new Error('Einstellungen-Seite nicht bereit.');
+      if (fixedViewportDebugger && fixedViewportDebugger.isAttached()) await applyFixedViewport(fixedViewportDebugger).catch(() => {});
+      await wait(350);
+      const settingsInfo = await win.webContents.executeJavaScript(`(() => ({
+        lang: document.documentElement.lang,
+        portable: String(document.querySelector('#portableImportBtn')?.textContent || '').trim(),
+        title: String(document.querySelector('#settingsTitle')?.textContent || '').trim()
+      }))()`).catch(() => ({}));
+      checkEn('settings title EN', /settings/i.test(settingsInfo.title), settingsInfo.title);
+      checkEn('portable import button EN', /import data from portable folder/i.test(settingsInfo.portable), settingsInfo.portable);
+      await shot('settings');
+      await auditView('settings');
+
+      // Englischen Modus am Ende wieder zurücksetzen.
+      await win.webContents.executeJavaScript("window.i18n && window.i18n.setLanguage('de'); true").catch(() => {});
+      await wait(200);
+      const languageReset = await win.webContents.executeJavaScript("document.documentElement.lang || ''").catch(() => '');
+      checkEn('language reset to de', languageReset === 'de', languageReset);
+      fs.writeFileSync(process.env.INV_EN_AUDIT, JSON.stringify({ language: configuredLanguage, languageReset, checks, views: audit }, null, 2));
+      log('en-shots ' + JSON.stringify({ dir, checks: checks.length, views: audit.map((entry) => ({ view: entry.view, issues: entry.issues.length })), languageReset }));
+    } catch (error) {
+      log('en-shot-fehler ' + (error && error.message));
+      try {
+        fs.writeFileSync(process.env.INV_EN_AUDIT, JSON.stringify({ error: String((error && error.message) || error), views: [] }, null, 2));
+      } catch (writeError) { /* egal */ }
     }
   }
   // Bei Fehlschlag ein Bildschirmfoto für die Fehlersuche ablegen.

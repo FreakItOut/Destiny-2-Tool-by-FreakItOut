@@ -254,12 +254,26 @@ try {
 
   const notesPath = path.join(mainDir, 'RELEASE_NOTES.md');
   const notesBackup = fs.readFileSync(notesPath);
+  fs.unlinkSync(notesPath);
+  const missingNotesHash = snapshot(mainDir);
+  const missingNotes = prepare(mainDir, [NEXT_VERSION]);
+  check('Fehlende RELEASE_NOTES.md → Exitcode != 0', missingNotes.status !== 0, missingNotes.output);
+  check('Fehlende RELEASE_NOTES.md → keine Datei verändert', snapshot(mainDir) === missingNotesHash);
+  fs.writeFileSync(notesPath, notesBackup);
+
   fs.writeFileSync(notesPath, '# Falscher Titel\n\n## Deutsch\n\nKein Downloads-Abschnitt.\n', 'utf8');
   const brokenHash = snapshot(mainDir);
   const brokenNotes = prepare(mainDir, [NEXT_VERSION]);
   check('Unparsebare RELEASE_NOTES.md → Exitcode != 0', brokenNotes.status !== 0, brokenNotes.output);
   check('Unparsebare RELEASE_NOTES.md → Warnung ausgegeben', /WARNUNG/i.test(brokenNotes.output), brokenNotes.output);
   check('Unparsebare RELEASE_NOTES.md → Datei unangetastet, nichts geschrieben', snapshot(mainDir) === brokenHash);
+
+  fs.writeFileSync(notesPath, `# Destiny 2 Tool by FreakItOut ${OLD_VERSION}\n\n## Deutsch\n\nKein Boilerplate.\n\n## English\n\nNo boilerplate.\n`, 'utf8');
+  const noBoilerplateHash = snapshot(mainDir);
+  const noBoilerplate = prepare(mainDir, [NEXT_VERSION]);
+  check('RELEASE_NOTES.md ohne Boilerplate → Exitcode != 0', noBoilerplate.status !== 0, noBoilerplate.output);
+  check('RELEASE_NOTES.md ohne Boilerplate → Warnung ausgegeben', /WARNUNG/i.test(noBoilerplate.output), noBoilerplate.output);
+  check('RELEASE_NOTES.md ohne Boilerplate → Datei unangetastet, nichts geschrieben', snapshot(mainDir) === noBoilerplateHash);
   fs.writeFileSync(notesPath, notesBackup);
 
   // ---- Dry-Run ----
@@ -311,7 +325,10 @@ try {
   check('RELEASE_NOTES.md: zwei Downloads-Abschnitte', (notes.match(/^### Downloads\s*$/gm) || []).length === 2);
   check('RELEASE_NOTES.md: neue Downloadnamen', notes.includes(`Destiny.2.Tool.by.FreakItOut.${NEXT_VERSION}.exe`) && notes.includes(`Destiny.2.Tool.by.FreakItOut.Setup.${NEXT_VERSION}.exe`));
   check('RELEASE_NOTES.md: neuer Bullet', notes.includes('add quick action') && notes.includes('keep focus stable'));
+  check('RELEASE_NOTES.md: Bullets beider Sprachen aus Changelog-Abschnitten', notes.includes('- **inventory:** add quick action') && notes.includes('- **renderer:** reduce repaint time'));
   check('RELEASE_NOTES.md: alter Textkörper nicht übernommen', !notes.includes('Poststelle direkt im Popup verschieben'));
+  check('RELEASE_NOTES.md: genau zwei Trennlinien', (notes.match(/^---\s*$/gm) || []).length === 2);
+  check('RELEASE_NOTES.md: kein doppelter Downloads-Block', !/### Downloads[\s\S]*### Downloads[\s\S]*### Downloads/.test(notes));
 
   const releaseCheck = run(process.execPath, [path.join(mainDir, 'tools', 'release-check.js')], mainDir);
   if (/lenastheo/i.test(path.basename(ROOT))) {
@@ -321,6 +338,45 @@ try {
     check('release-check in Kopie → Exitcode 0', releaseCheck.status === 0, releaseCheck.output);
     check('release-check in Kopie → Veröffentlichung erlaubt', /Veröffentlichung erlaubt/.test(releaseCheck.output), releaseCheck.output);
   }
+
+  // ---- Ableitung aus bestehenden Changelog-Abschnitten + Idempotenz ----
+  const derivedDir = makeCopy('derived');
+  dirs.push(derivedDir);
+  const deChangelogPath = path.join(derivedDir, 'CHANGELOG.md');
+  const enChangelogPath = path.join(derivedDir, 'CHANGELOG.en.md');
+  const derivedDe = `# Changelog\n\n## [${NEXT_VERSION}] – 2026-12-20\n\n### Neu\n\n- **Neues Feature** – Aus dem deutschen Changelog.\n  - Unterpunkt DE\n\n### Technik\n\n- Technik-Bullet DE\n\n## [${OLD_VERSION}] – 2026-12-15\n\n### Neu\n\n- Alt.\n`;
+  const derivedEn = `# Changelog\n\n## [${NEXT_VERSION}] – 2026-12-20\n\n### New\n\n- **New feature** – From the English changelog.\n  - Sub-bullet EN\n\n### Fixed\n\n- Fixed bullet EN\n\n## [${OLD_VERSION}] – 2026-12-15\n\n### New\n\n- Old.\n`;
+  fs.writeFileSync(deChangelogPath, derivedDe, 'utf8');
+  fs.writeFileSync(enChangelogPath, derivedEn, 'utf8');
+  initRepo(derivedDir);
+  commit(derivedDir, 'feat(ignored): existing changelog wins', 'dev-history.txt', 'y\n');
+  const derived = prepare(derivedDir, [NEXT_VERSION, '--no-bump']);
+  check('Ableitung aus Changelog → Exitcode 0', derived.status === 0, derived.output);
+  const derivedNotes = fs.readFileSync(path.join(derivedDir, 'RELEASE_NOTES.md'), 'utf8');
+  check('Ableitung: Titelzeile', derivedNotes.split(/\r?\n/, 1)[0].trim() === `# Destiny 2 Tool by FreakItOut ${NEXT_VERSION}`, derivedNotes.split(/\r?\n/, 1)[0]);
+  check('Ableitung: DE-Bullet samt Unterpunkt', derivedNotes.includes('- **Neues Feature** – Aus dem deutschen Changelog.') && derivedNotes.includes('  - Unterpunkt DE'));
+  check('Ableitung: EN-Bullet samt Unterpunkt', derivedNotes.includes('- **New feature** – From the English changelog.') && derivedNotes.includes('  - Sub-bullet EN'));
+  for (const heading of [`### Neu in ${NEXT_VERSION}`, `### Technik in ${NEXT_VERSION}`, `### New in ${NEXT_VERSION}`, `### Fixed in ${NEXT_VERSION}`]) {
+    check(`Ableitung: Überschrift "${heading}"`, derivedNotes.includes(heading));
+  }
+  check('Ableitung: leere DE-Gruppe "Behoben" ausgelassen', !derivedNotes.includes(`### Behoben in ${NEXT_VERSION}`));
+  check('Ableitung: leere EN-Gruppe "Technical" ausgelassen', !derivedNotes.includes(`### Technical in ${NEXT_VERSION}`));
+  check('Ableitung: keine Commit-Bullets statt Changelog', !derivedNotes.includes('existing changelog wins'));
+  for (const heading of ['### Downloads', '### Voraussetzungen', '### Hinweise', '### Datenschutz', '### Requirements', '### Notes', '### Privacy']) {
+    check(`Ableitung: Boilerplate ${heading} erhalten`, derivedNotes.includes(heading));
+  }
+  check('Ableitung: Downloads auf neuer Version', derivedNotes.includes(`Destiny.2.Tool.by.FreakItOut.${NEXT_VERSION}.exe`) && derivedNotes.includes(`Destiny.2.Tool.by.FreakItOut.Setup.${NEXT_VERSION}.exe`) && derivedNotes.includes(`Destiny 2 Tool by FreakItOut ${NEXT_VERSION}.exe`));
+  check('Ableitung: alte Downloadnamen ersetzt', !derivedNotes.includes(`Destiny.2.Tool.by.FreakItOut.${OLD_VERSION}.exe`) && !derivedNotes.includes(`Destiny 2 Tool by FreakItOut ${OLD_VERSION}.exe`));
+  check('Ableitung: keine Entwurfsmarkierung ohne Changelog-Entwurf', !/ENTWURF|DRAFT/.test(derivedNotes));
+  check('Ableitung: zwei Trennlinien', (derivedNotes.match(/^---\s*$/gm) || []).length === 2);
+  check('Ableitung: bestehende Changelog-Abschnitte unverändert', fs.readFileSync(deChangelogPath, 'utf8') === derivedDe && fs.readFileSync(enChangelogPath, 'utf8') === derivedEn);
+  const derivedSnapshot = snapshot(derivedDir);
+  const derivedAgain = prepare(derivedDir, [NEXT_VERSION, '--no-bump']);
+  check('Erneuter Lauf → Exitcode 0', derivedAgain.status === 0, derivedAgain.output);
+  check('Erneuter Lauf → nichts dupliziert/verändert', snapshot(derivedDir) === derivedSnapshot);
+  const deAfter = fs.readFileSync(deChangelogPath, 'utf8');
+  const enAfter = fs.readFileSync(enChangelogPath, 'utf8');
+  check('Erneuter Lauf → Changelog-Abschnitt nur einmal', (deAfter.match(new RegExp(`^## \\[${NEXT_VERSION.replace(/\./g, '\\.')}\\]`, 'gm')) || []).length === 1 && (enAfter.match(new RegExp(`^## \\[${NEXT_VERSION.replace(/\./g, '\\.')}\\]`, 'gm')) || []).length === 1);
 
   // ---- --no-bump ----
   const noBumpDir = makeCopy('nobump');
@@ -335,6 +391,25 @@ try {
   check(`--no-bump → Manifest bleibt ${OLD_VERSION}`, manifestNoBump.Version === OLD_VERSION, manifestNoBump.Version);
   const noBumpChangelog = fs.readFileSync(path.join(noBumpDir, 'CHANGELOG.md'), 'utf8');
   check('--no-bump → Changelog-Entwurf trotzdem erzeugt', noBumpChangelog.includes(`## [${NEXT_VERSION}]`));
+
+  // ---- --no-bump mit gleicher Version + bestehendem Tag ----
+  const sameVersionDir = makeCopy('same-version');
+  dirs.push(sameVersionDir);
+  initRepo(sameVersionDir); // legt Tag v${OLD_VERSION} an
+  const sameBefore = snapshot(sameVersionDir);
+  const smallerNoBump = prepare(sameVersionDir, [TOO_SMALL_VERSION, '--no-bump']);
+  check('--no-bump kleinere Version → Exitcode != 0', smallerNoBump.status !== 0, smallerNoBump.output);
+  check('--no-bump kleinere Version → keine Datei verändert', snapshot(sameVersionDir) === sameBefore);
+  const sameWithoutFlag = prepare(sameVersionDir, [OLD_VERSION]);
+  check('Gleiche Version ohne --no-bump → Exitcode != 0', sameWithoutFlag.status !== 0, sameWithoutFlag.output);
+  check('Gleiche Version ohne --no-bump → keine Datei verändert', snapshot(sameVersionDir) === sameBefore);
+  const sameNoBump = prepare(sameVersionDir, [OLD_VERSION, '--no-bump']);
+  check('--no-bump gleiche Version → Exitcode 0', sameNoBump.status === 0, sameNoBump.output);
+  check('--no-bump gleiche Version → bestehender Tag stört nicht',
+    sameNoBump.status === 0 && !new RegExp(`Git-Tag v${OLD_VERSION.replace(/\./g, '\\.')} existiert bereits`).test(sameNoBump.output),
+    sameNoBump.output);
+  const pkgSame = JSON.parse(fs.readFileSync(path.join(sameVersionDir, 'package.json'), 'utf8'));
+  check(`--no-bump gleiche Version → package.json bleibt ${OLD_VERSION}`, pkgSame.version === OLD_VERSION, pkgSame.version);
 } catch (error) {
   failures += 1;
   console.error('FAIL Testausführung: ' + (error && error.message ? error.message : String(error)));

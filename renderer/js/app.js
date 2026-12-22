@@ -11,9 +11,10 @@ import { createOnboarding } from './onboarding.js';
 import { createNotes } from './notes.js';
 import { createChecklist } from './checklist.js';
 import { createOverlayLoadouts } from './overlay-loadouts.js';
-import { openChangelog } from './changelog.js';
+import { openChangelog, closeChangelog } from './changelog.js';
 import { openControllerHelp, closeControllerHelp } from './controller-help.js';
 import { championTypes, CHAMPION_SHORT } from './champions.js';
+import { autoRefreshSummaryText } from './inventory-diff.js';
 import {
   qs,
   qsa,
@@ -26,6 +27,8 @@ import {
   debounce,
   modalOpen,
   modalClose,
+  closeTopModalFromUi,
+  hasOpenModal,
   initNotificationCenter,
   isNotificationCenterOpen,
   closeNotificationCenter
@@ -215,6 +218,13 @@ const inventory = {
   openPostmaster() {
     loadInventory().then((instance) => {
       if (instance && typeof instance.openPostmaster === 'function') instance.openPostmaster();
+    });
+  },
+  openCleanup() {
+    inventoryOpenRequested = true;
+    loadInventory().then((instance) => {
+      if (instance && typeof instance.openCleanup === 'function') instance.openCleanup();
+      else window.dispatchEvent(new CustomEvent('d2-inventory-show', { detail: { tab: 'inventory', cleanup: true } }));
     });
   },
   openTools(view, detail) {
@@ -588,15 +598,18 @@ function renderCommandPalette() {
 
 function openCommandPalette() {
   if (!commandPalette) return;
-  commandPalette.classList.remove('hidden');
   commandIndex = 0;
-  if (commandInput) { commandInput.value = ''; commandInput.focus(); }
+  if (commandInput) commandInput.value = '';
   renderCommandPalette();
+  modalOpen(commandPalette, {
+    onEscape: closeCommandPalette,
+    initialFocus: '#commandPaletteInput'
+  });
 }
 
 function closeCommandPalette() {
   if (!commandPalette) return;
-  commandPalette.classList.add('hidden');
+  modalClose(commandPalette);
 }
 
 function runCommand(index) {
@@ -630,18 +643,124 @@ window.addEventListener('keydown', (event) => {
   }
 });
 
+let syncingAutoRefreshStatus = false;
+function readLastAutoRefreshInfo() {
+  try {
+    const stored = JSON.parse(window.localStorage.getItem('d2inv.lastAutoRefresh') || 'null');
+    if (!stored || typeof stored !== 'object' || !Number(stored.at)) return null;
+    return stored;
+  } catch (error) {
+    return null;
+  }
+}
+
+function translateStatusText(value) {
+  try {
+    if (window.i18n && typeof window.i18n.locale === 'function' && String(window.i18n.locale()).toLowerCase().startsWith('en')) {
+      return window.i18n.translate(value) || value;
+    }
+  } catch (error) { /* egal */ }
+  return value;
+}
+
+function currentAutoRefreshSummary() {
+  const info = readLastAutoRefreshInfo();
+  if (!info) return '';
+  const locale = window.i18n ? window.i18n.locale() : 'de-DE';
+  return translateStatusText(autoRefreshSummaryText(info, info.at, locale));
+}
+
+// Zeigt die letzte Auto-Abgleich-Zusammenfassung im Datenstatus-Bereich
+// (Dashboard-Karte und Werkzeuge-Karte) an, ohne dashboard.js/tools.js
+// anzufassen. Fehlt der Bereich, wird nichts eingefügt.
+function syncAutoRefreshStatusUi() {
+  if (syncingAutoRefreshStatus) return;
+  syncingAutoRefreshStatus = true;
+  try {
+    const summary = currentAutoRefreshSummary();
+    const dashBody = qs('#dashDataStatusBody');
+    if (dashBody) {
+      let row = dashBody.querySelector('[data-auto-refresh-row="dashboard"]');
+      if (summary) {
+        if (!row) {
+          row = document.createElement('div');
+          row.className = 'dash-status-row';
+          row.dataset.autoRefreshRow = 'dashboard';
+          const label = document.createElement('span');
+          label.textContent = 'Letzter Auto-Abgleich';
+          const value = document.createElement('span');
+          value.dataset.autoRefreshValue = '';
+          row.append(label, value);
+          const anchor = dashBody.querySelector('.dash-status-actions');
+          if (anchor && anchor.parentNode === dashBody) dashBody.insertBefore(row, anchor);
+          else dashBody.appendChild(row);
+        }
+        const value = row.querySelector('[data-auto-refresh-value]');
+        if (value && value.textContent !== summary) value.textContent = summary;
+      } else if (row) {
+        row.remove();
+      }
+    }
+    const toolBody = qs('[data-tool-title="Datenstatus"] .inv-tool-body');
+    if (toolBody) {
+      let row = toolBody.querySelector('[data-auto-refresh-row="tools"]');
+      if (summary) {
+        if (!row) {
+          row = document.createElement('div');
+          row.className = 'inv-tool-row';
+          row.dataset.autoRefreshRow = 'tools';
+          const label = document.createElement('span');
+          label.className = 'inv-tool-slot';
+          label.textContent = 'Auto-Abgleich';
+          const value = document.createElement('span');
+          value.className = 'inv-tool-main';
+          value.dataset.autoRefreshValue = '';
+          row.append(label, value);
+          const anchor = toolBody.querySelector('.inv-tool-muted');
+          if (anchor && anchor.parentNode === toolBody) toolBody.insertBefore(row, anchor);
+          else toolBody.appendChild(row);
+        }
+        const value = row.querySelector('[data-auto-refresh-value]');
+        if (value && value.textContent !== summary) value.textContent = summary;
+      } else if (row) {
+        row.remove();
+      }
+    }
+  } finally {
+    syncingAutoRefreshStatus = false;
+  }
+}
+
 async function refreshDataStatusChip() {
   const chip = qs('#dataStatusChip');
   if (!chip || !api.dataStatus) return;
   const status = await api.dataStatus().catch(() => null);
-  if (!status || !status.ok) { chip.textContent = 'Daten: ?'; chip.classList.add('warn'); return; }
+  if (!status || !status.ok) {
+    chip.textContent = 'Daten: ?';
+    chip.classList.add('warn');
+    syncAutoRefreshStatusUi();
+    return;
+  }
   const minutes = status.fetchedAt ? Math.max(0, Math.round(status.ageMs / 60000)) : -1;
   const label = status.offline ? 'Offline' : minutes < 0 ? 'kein Snapshot' : minutes <= 1 ? 'aktuell' : `vor ${minutes} Min.`;
   chip.textContent = `Daten: ${label}`;
   chip.classList.toggle('warn', status.stale || status.offline);
-  chip.title = `Snapshot: ${status.fetchedAt ? new Date(status.fetchedAt).toLocaleString('de-DE') : '–'} · Postfach ${status.postmaster} · Manifest ${status.manifestVersion || 'unbekannt'} · API ${status.queue ? `${status.queue.requests || 0} Anfragen / ${status.queue.rateLimits || 0}× 429` : '–'}`;
+  const summary = currentAutoRefreshSummary();
+  chip.title = `Snapshot: ${status.fetchedAt ? new Date(status.fetchedAt).toLocaleString('de-DE') : '–'} · Postfach ${status.postmaster} · Manifest ${status.manifestVersion || 'unbekannt'} · API ${status.queue ? `${status.queue.requests || 0} Anfragen / ${status.queue.rateLimits || 0}× 429` : '–'}${summary ? `\n${summary}` : ''}`;
+  if (summary) chip.dataset.autoRefreshSummary = summary;
+  else delete chip.dataset.autoRefreshSummary;
+  syncAutoRefreshStatusUi();
 }
-qs('#dataStatusChip')?.addEventListener('click', () => { refreshDataStatusChip(); inventory.openTools('overview', { dataStatus: true }); });
+const dashDataStatusObserverTarget = qs('#dashDataStatusBody');
+if (dashDataStatusObserverTarget && typeof MutationObserver === 'function') {
+  const observer = new MutationObserver(() => syncAutoRefreshStatusUi());
+  observer.observe(dashDataStatusObserverTarget, { childList: true, subtree: true });
+}
+qs('#dataStatusChip')?.addEventListener('click', () => {
+  refreshDataStatusChip();
+  inventory.openTools('overview', { dataStatus: true });
+  setTimeout(syncAutoRefreshStatusUi, 600);
+});
 refreshDataStatusChip();
 setInterval(refreshDataStatusChip, 30000);
 
@@ -1356,6 +1475,14 @@ function toggleInventoryPage() {
   else showInventoryPage();
 }
 
+// Ziel für den wöchentlichen Aufräum-Hinweis: Inventar sichtbar machen
+// und das Aufräum-Modal öffnen (Inventar wird bei Bedarf nachgeladen).
+function openCleanupFromNotice() {
+  try { showInventoryPage(); } catch (error) { /* egal */ }
+  if (inventory && typeof inventory.openCleanup === 'function') inventory.openCleanup();
+  else window.dispatchEvent(new CustomEvent('d2-inventory-show', { detail: { tab: 'inventory', cleanup: true } }));
+}
+
 function applyAccent() {
   // Eigene Akzentfarbe (Einstellungen -> Overlay) hat Vorrang vor der
   // Markenfarbe. Ohne eigene Farbe bleibt die Edition bei ihrem Logo-
@@ -1511,7 +1638,7 @@ async function tickAutoRefresh() {
 }
 setInterval(tickAutoRefresh, 5000);
 window.addEventListener('online', () => { refreshDataStatusChip(); });
-window.addEventListener('d2-inventory-auto-refreshed', () => { refreshDataStatusChip(); });
+window.addEventListener('d2-inventory-auto-refreshed', () => { refreshDataStatusChip(); syncAutoRefreshStatusUi(); });
 
 // ------------------------------------------------------------
 // „Was ist neu?“ nach einem Update einmalig zeigen
@@ -1659,7 +1786,7 @@ function updateHints() {
 // ------------------------------------------------------------
 
 function anyModalOpen() {
-  return Boolean(document.querySelector('.modal:not(.hidden)')) || isNotificationCenterOpen();
+  return hasOpenModal() || Boolean(document.querySelector('.modal:not(.hidden)')) || isNotificationCenterOpen();
 }
 
 function closeTopModal() {
@@ -1672,19 +1799,39 @@ function closeTopModal() {
     closeNotificationCenter();
     return true;
   }
-  // Zuerst Unterdialoge des Inventars (Item-Popup, Vergleich,
-  // Loadout-Editor, Picker-Sheet). Die Inventar-Seite selbst bleibt
-  // dabei offen.
+  // Gemeinsamer Modal-Stack: Changelog, Onboarding, Controller-Hilfe,
+  // Verlauf, Aufräumen, Fortschritt (bricht ab), Einstellungen, Dialoge.
+  if (closeTopModalFromUi()) return true;
+  // Inventar-Unterdialoge (Item-Popup, Vergleich, Drawer, Picker-Sheet).
   const backEvent = new CustomEvent('d2-inventory-back', { cancelable: true });
   window.dispatchEvent(backEvent);
   if (backEvent.defaultPrevented) return true;
-  // Danach echte Modals/Dialoge (Einstellungen, Hilfe, Controller-Test).
+  // Fallback für Module mit eigenem Sichtbarkeitszustand.
+  const progressModal = qs('.inv-progress-modal:not(.hidden)');
+  if (progressModal) {
+    const cancel = progressModal.querySelector('[data-progress-cancel]');
+    if (cancel) cancel.click();
+    else modalClose(progressModal);
+    return true;
+  }
+  const changelog = qs('#changelogModal');
+  if (changelog && !changelog.classList.contains('hidden')) {
+    closeChangelog();
+    return true;
+  }
+  const onboardingModal = qs('#onboardingModal');
+  if (onboardingModal && !onboardingModal.classList.contains('hidden')) {
+    if (onboarding && typeof onboarding.close === 'function') onboarding.close();
+    else modalClose(onboardingModal);
+    return true;
+  }
   const test = qs('#controllerTestModal');
   if (test && !test.classList.contains('hidden')) {
-    modalClose(test);
-    // Beim Schließen des Test-Fensters die Combo-Aufnahme freigeben,
-    // sonst bleiben Tasten dauerhaft geschluckt.
-    controller.stopCapture('close');
+    if (settings && typeof settings.hideControllerTest === 'function') settings.hideControllerTest();
+    else {
+      modalClose(test);
+      controller.stopCapture('close');
+    }
     return true;
   }
   const controllerHelp = qs('#controllerHelpModal');
@@ -1976,6 +2123,7 @@ function handlePadAction(action, payload) {
 // Testhook für E2E: erlaubt den Aufruf einzelner Controller-Aktionen
 // ohne echte Gamepad-Eingabe.
 window.__d2PadAction = handlePadAction;
+window.__d2CloseTopModal = closeTopModal;
 
 function updateControllerStatus(status) {
   const connected = Boolean(status && status.connected);
@@ -2453,6 +2601,18 @@ api.onToast((payload) => {
   }));
   toast(payload.message, payload.kind || 'info', 3400, payload.force === true, mapped);
 });
+// Wöchentlicher Aufräum-Hinweis: System-Toast-Klick (aus dem Main-Prozess)
+// öffnet direkt das Aufräum-Modal; der In-App-Hinweis bietet dieselbe Aktion.
+if (typeof api.onOpenInventoryCleanup === 'function') {
+  api.onOpenInventoryCleanup(() => openCleanupFromNotice());
+}
+if (typeof api.onCleanupDue === 'function') {
+  api.onCleanupDue(() => {
+    toast('Der wöchentliche Aufräum-Lauf ist fällig.', 'info', 15000, true, [
+      { label: 'Aufräumen', run: () => openCleanupFromNotice() }
+    ]);
+  });
+}
 // Update beim Start gefunden (still, nur Hinweis – kein Download):
 // einmalig dezenter Toast mit „Was ist neu?“ und „Release öffnen“.
 let updateAvailableToastShown = false;

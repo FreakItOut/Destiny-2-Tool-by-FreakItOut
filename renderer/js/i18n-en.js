@@ -4429,7 +4429,21 @@ window.__I18N_EN__ = {
   "ausgerüstet": "equipped",
   "Artefakt übernommen.": "Artifact taken over.",
   "Set-Bonus aktiv": "Set bonus active",
-  "DIM nutzt nach Edge of Fate die Skala 0–200. Die alten Resilienz-Prozente gelten nicht mehr.": "According to Edge of Fate, DIM uses the 0-200 scale. The old resilience percentages no longer apply."
+  "DIM nutzt nach Edge of Fate die Skala 0–200. Die alten Resilienz-Prozente gelten nicht mehr.": "According to Edge of Fate, DIM uses the 0-200 scale. The old resilience percentages no longer apply.",
+  "Daten aus portablem Ordner übernehmen…": "Import data from portable folder…",
+  "Nur beim Wechsel von der portablen auf die Installationsversion nötig. Übernimmt Konfiguration, Loadouts und Anmeldung; die bestehende Konfiguration wird vorher gesichert. Danach startet die App neu. Anmeldung gilt nur für denselben Windows-Benutzer auf diesem PC.": "Only needed when switching from the portable to the installed version. Transfers configuration, loadouts and sign-in; the existing configuration is backed up first. The app restarts afterwards. Sign-in only applies to the same Windows user on this PC.",
+  "Daten aus portablem Ordner übernehmen?": "Import data from portable folder?",
+  "Die aktuelle Konfiguration wird vorher gesichert. Danach startet die App neu.": "The current configuration will be backed up first. The app will restart afterwards.",
+  "Daten übernommen. Die App startet neu …": "Data imported. The app is restarting …",
+  "Datenübernahme fehlgeschlagen.": "Data import failed.",
+  "Aufräumen & Verlauf": "Cleanup & history",
+  "Favoriten und Loadout-Items sind beim Aufräumen standardmäßig geschützt. Sammelaktionen erscheinen als eine Gruppe im Verlauf mit „Gruppe rückgängig“; der wöchentliche Hinweis öffnet das Aufräum-Modal.": "Favorites and loadout items are protected by default during cleanup. Bulk actions appear as one group in history with “Undo group”; the weekly reminder opens the cleanup modal.",
+  "Auto-Abgleich & Daten": "Automatic sync & data",
+  "Der Datenstatus zeigt, was der stille Abgleich gefunden hat. Konfiguration, Loadouts und Anmeldung lassen sich aus einem portablen Datenordner übernehmen (mit Sicherung).": "The data status shows what the silent sync found. Configuration, loadouts and login can be imported from a portable data folder (with backup).",
+  "Bedienung": "Controls",
+  "Alle Dialoge schließen mit ESC oder Controller-B, halten den Fokus und sind für Screenreader ausgezeichnet – auch der Fortschrittsdialog bricht damit ab.": "All dialogs close with ESC or controller B, trap focus and expose screen-reader semantics – the progress dialog also cancels with them.",
+  "Sicherheit & Tests": "Security & tests",
+  "Releases sind per GitHub-Attestierung und Sigstore-Signatur verifizierbar; visuelle Tests prüfen jetzt auch die englische Oberfläche auf Überläufe.": "Releases can be verified via GitHub attestations and Sigstore signatures; visual tests now also check the English UI for overflow."
 };
 window.__I18N_PATTERNS__ = [
   [

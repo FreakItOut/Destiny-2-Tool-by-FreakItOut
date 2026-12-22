@@ -12,6 +12,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -41,6 +43,7 @@ jobs:
         run: npm install --prefix streamdeck/com.freakitout.d2tool.sdPlugin --no-audit --no-fund
 
       - name: Tag und Version prüfen
+        id: version
         shell: pwsh
         run: |
           $tag = "${{ inputs.tag || github.ref_name }}"
@@ -48,6 +51,7 @@ jobs:
           if ($tag -ne "v$version") {
             throw "Tag $tag passt nicht zu package.json v$version."
           }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Schnelltests
         run: |
@@ -68,6 +72,7 @@ jobs:
           node tools/bungie-errors-test.js
           node tools/update-check-test.js
           node tools/release-prepare-test.js
+          npm run test:en-visual
           npm run test:perf
           npm run test:plugin
 
@@ -86,6 +91,22 @@ jobs:
           npm run checksums
           npm run test:checksums
 
+      - name: cosign installieren
+        uses: sigstore/cosign-installer@v4
+
+      - name: Prüfsummen keyless signieren (Sigstore)
+        shell: bash
+        run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS.txt
+
+      - name: Build-Artefakte attestieren (SLSA-Provenance)
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            dist/Destiny 2 Tool by FreakItOut ${{ steps.version.outputs.version }}.exe
+            dist/Destiny 2 Tool by FreakItOut Setup ${{ steps.version.outputs.version }}.exe
+            dist/com.freakitout.d2tool.streamDeckPlugin
+            dist/sbom.cdx.json
+
       - name: Release veröffentlichen
         shell: bash
         env:
@@ -100,6 +121,7 @@ jobs:
             "dist/streamdeck-profile.json"
             "dist/sbom.cdx.json"
             "dist/SHA256SUMS.txt"
+            "dist/SHA256SUMS.sigstore.json"
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber

@@ -10,6 +10,7 @@ on:
       - 'tools/dialog-visual-test.js'
       - 'tools/page-visual-test.js'
       - 'tools/visual-test.js'
+      - 'tools/en-visual-test.js'
       - 'tools/tv-mode-test.js'
   schedule:
     - cron: '0 3 * * *'
@@ -53,3 +54,6 @@ jobs:
 
       - name: Visuell/Perf
         run: npm run test:visual
+
+      - name: EN-Visual/Layout
+        run: npm run test:en-visual

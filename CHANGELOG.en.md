@@ -6,6 +6,55 @@ All notable changes to this project. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the versioning
 follows [Semantic Versioning](https://semver.org/).
 
+## [1.21.0] – 2026-12-22
+
+### New
+
+- **Cleanup protects favorites and loadouts** – Two new rules (enabled by
+  default): favorites and items used in saved loadouts stay in the backpack.
+  Items with a matching hash are also protected when a loadout entry has no
+  instanceId.
+- **Bulk actions grouped in history** – Cleanup, duplicates → vault and loadout
+  application appear as one group with "Undo group" and expandable individual
+  entries; history keeps 25 groups instead of 25 entries.
+- **Cleanup reminder opens the cleanup modal** – Clicking the weekly
+  notification (or the "Clean up" toast action) opens the inventory with the
+  cleanup modal for the active character.
+- **Change summary for automatic sync** – The data status shows what the silent
+  sync found (new postmaster items, new/removed/moved items); changes are added
+  to the notification history.
+- **Import data from the portable version** – Settings → "Import data from
+  portable folder…" imports configuration, loadouts and login from the portable
+  version; the existing configuration is backed up first, cache and logs are
+  not copied.
+- **English layout audit** – Visual tests check the English UI (overlay bar,
+  controller help, inventory, cleanup, history, settings) for overflow and
+  clipped text.
+- **Verifiable release origin** – Releases are attested with GitHub artifact
+  attestations (SLSA provenance) and `SHA256SUMS.txt` is signed keyless with
+  Sigstore (`SHA256SUMS.sigstore.json`).
+
+### Fixed
+
+- **Unified modal behaviour** – All dialogs (e.g. "What's new?", cleanup,
+  history, controller help, progress) close with ESC or controller B, trap
+  focus, restore it to the trigger, expose dialog semantics to screen readers
+  and cancel running bulk actions via ESC/B.
+- **Release notes from the changelog** – `release:prepare` now builds the
+  release notes from the changelog sections (German/English) plus the recurring
+  boilerplate so both cannot drift apart.
+- **Silent test retries are visible** – Snapshot tests report every retry
+  ("WIEDERHOLUNG: …") and count them in the verify report.
+
+### Technical
+
+- New tests: English layout audit (`test:en-visual`) in verify, CI, release
+  and the visual workflow; `data-migration-test` extended with portable import
+  helpers; app features and E2E extended with modal, history, protection and
+  diff checks.
+- `release:prepare` generates release notes from the changelog; `release.yml`
+  signs checksums and attests build artifacts (OIDC, no secrets).
+
 ## [1.20.0] – 2026-12-19
 
 ### New

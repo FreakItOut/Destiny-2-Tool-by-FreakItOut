@@ -11,6 +11,7 @@ const { app, nativeImage } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { logRetrySummary } = require('./visual-retry');
 
 const ROOT = path.resolve(__dirname, '..');
 const HARNESS = path.join(__dirname, 'e2e');
@@ -122,6 +123,7 @@ async function main() {
       failed += 1;
     }
   }
+  logRetrySummary(0);
   console.log(`\nVISUELL/PERF ${failed ? 'FEHLGESCHLAGEN' : 'OK'}`);
   app.exit(failed ? 1 : 0);
 }

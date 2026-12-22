@@ -1,6 +1,6 @@
 {
   "name": "frakitouts-destiny-2-tool",
-  "version": "1.20.0",
+  "version": "1.21.0",
   "description": "Destiny 2 Tool by FreakItOut – Webseiten-Overlay mit Tastatur- und Controller-Steuerung",
   "main": "electron/main.js",
   "author": "FreakItOut",
@@ -30,6 +30,7 @@
     "test:sockets": "node tools/socket-columns-test.js",
     "test:controller": "node tools/controller-nav-test.js",
     "test:visual": "electron tools/visual-test.js",
+    "test:en-visual": "electron tools/en-visual-test.js",
     "e2e": "node tools/e2e-run.js",
     "test:full": "npm run check && npm run test:lint && npm run test:types && npm run test:i18n && npm run test:i18n-placeholders && npm run test:property && npm run test:zip && npm run test:deeplink && npm run test:contract && npm run test:oauth && npm run test:config && npm run test:config-usage && npm run test:ipc-usage && npm run test:sockets && npm run test:controller && npm run test:picker && npm run test:picker:perf && npm run smoke && npm run e2e && npm run test:settings && npm run test:axe && npm run test:dialogs && npm run test:visual",
     "icons": "node tools/make-icons.js",

@@ -6,8 +6,9 @@
 // Bumpt die Version (falls nicht --no-bump), sammelt Conventional
 // Commits seit dem letzten Tag und erzeugt Entwürfe für:
 //   - CHANGELOG.md / CHANGELOG.en.md (neuer Versionsabschnitt)
-//   - RELEASE_NOTES.md (Titel + DE/EN-Bullets, wiederkehrende
-//     Abschnitte ab "### Downloads" bleiben erhalten)
+//   - RELEASE_NOTES.md (Titel + DE/EN-Bullets aus den Changelog-
+//     Abschnitten der Zielversion, wiederkehrende Abschnitte ab
+//     "### Downloads" bleiben erhalten)
 //
 // Aufruf:
 //   node tools/release-prepare.js <x.y.z> [--root <Projektordner>]
@@ -158,12 +159,18 @@ function collectCommits(root) {
   return { ok: true, lastTag, range, groups, ignored };
 }
 
-function parseReleaseNotes(rawText, oldVersion) {
-  const text = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+function normalizeNewlines(text) {
+  return String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+}
+
+function parseReleaseNotes(rawText, oldVersion, newVersion) {
+  const text = normalizeNewlines(rawText);
   const lines = text.split('\n');
-  const expectedTitle = `# Destiny 2 Tool by FreakItOut ${oldVersion}`;
-  if ((lines[0] || '').trim() !== expectedTitle) {
-    return { ok: false, reason: `Titelzeile passt nicht zu "${expectedTitle}" (gefunden: "${(lines[0] || '').trim()}").` };
+  const expectedOldTitle = `# Destiny 2 Tool by FreakItOut ${oldVersion}`;
+  const expectedNewTitle = `# Destiny 2 Tool by FreakItOut ${newVersion}`;
+  const firstLine = (lines[0] || '').trim();
+  if (firstLine !== expectedOldTitle && firstLine !== expectedNewTitle) {
+    return { ok: false, reason: `Titelzeile passt nicht zu "${expectedOldTitle}" (gefunden: "${firstLine}").` };
   }
   const deIndex = lines.findIndex((line) => /^## Deutsch[ \t]*$/.test(line));
   if (deIndex < 0) return { ok: false, reason: 'Abschnitt "## Deutsch" fehlt.' };
@@ -173,16 +180,27 @@ function parseReleaseNotes(rawText, oldVersion) {
   if (deDownloads < 0) return { ok: false, reason: 'Abschnitt "### Downloads" (Deutsch) fehlt.' };
   const enDownloads = lines.findIndex((line, index) => index > enIndex && /^### Downloads[ \t]*$/.test(line));
   if (enDownloads < 0) return { ok: false, reason: 'Abschnitt "### Downloads" (English) fehlt.' };
-  const deFooter = lines.slice(deDownloads, enIndex).join('\n').replace(/\s+$/, '');
-  const enFooter = lines.slice(enDownloads).join('\n').replace(/\s+$/, '');
-  if (!deFooter || !enFooter) return { ok: false, reason: 'Wiederkehrende Abschnitte ab "### Downloads" sind leer.' };
 
-  // bump-version erwartet die alten Dateinamen in der Tabelle und beim Prüfsummen-Hinweis.
-  const portableOld = `Destiny.2.Tool.by.FreakItOut.${oldVersion}.exe`;
-  const setupOld = `Destiny.2.Tool.by.FreakItOut.Setup.${oldVersion}.exe`;
-  const checksumOld = `Destiny 2 Tool by FreakItOut ${oldVersion}.exe`;
+  // Deutscher Boilerplate endet vor dem Trenner "---" bzw. "## English".
+  const deFooterLines = lines.slice(deDownloads, enIndex);
+  while (deFooterLines.length && !deFooterLines[deFooterLines.length - 1].trim()) deFooterLines.pop();
+  if (deFooterLines.length && /^---[ \t]*$/.test(deFooterLines[deFooterLines.length - 1])) {
+    deFooterLines.pop();
+    while (deFooterLines.length && !deFooterLines[deFooterLines.length - 1].trim()) deFooterLines.pop();
+  }
+  const rawDeFooter = deFooterLines.join('\n');
+  const rawEnFooter = lines.slice(enDownloads).join('\n').replace(/\s+$/, '');
+  if (!rawDeFooter || !rawEnFooter) return { ok: false, reason: 'Wiederkehrende Abschnitte ab "### Downloads" sind leer.' };
+
+  // Alte oder bereits auf die Zielversion gebumpte Dateinamen akzeptieren
+  // und den Boilerplate-Inhalt auf die Zielversion normalisieren.
+  const deFooter = updateFooterVersions(rawDeFooter, oldVersion, newVersion);
+  const enFooter = updateFooterVersions(rawEnFooter, oldVersion, newVersion);
+  const portableNew = `Destiny.2.Tool.by.FreakItOut.${newVersion}.exe`;
+  const setupNew = `Destiny.2.Tool.by.FreakItOut.Setup.${newVersion}.exe`;
+  const checksumNew = `Destiny 2 Tool by FreakItOut ${newVersion}.exe`;
   for (const [label, footer] of [['Deutsch', deFooter], ['English', enFooter]]) {
-    for (const name of [portableOld, setupOld, checksumOld]) {
+    for (const name of [portableNew, setupNew, checksumNew]) {
       if (!footer.includes(name)) {
         return { ok: false, reason: `Abschnitt "${label}" ab "### Downloads" enthält "${name}" nicht.` };
       }
@@ -239,55 +257,100 @@ function updateFooterVersions(footer, oldVersion, newVersion) {
   return text;
 }
 
-function renderBullets(lang, version, groups) {
+function extractChangelogSection(text, version, lang) {
+  const lines = normalizeNewlines(text).split('\n');
+  const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const headingPattern = new RegExp(`^## \\[${escaped}\\](?:[ \\t]*[-–][^\\r\\n]*)?[ \\t]*$`);
+  const start = lines.findIndex((line) => headingPattern.test(line));
+  if (start < 0) return null;
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i += 1) {
+    if (/^##\s/.test(lines[i])) { end = i; break; }
+  }
+  const sectionLines = lines.slice(start + 1, end);
+  const sectionText = sectionLines.join('\n');
+  const draft = /<!--\s*(?:ENTWURF|DRAFT)\b/i.test(sectionText) || /^>\s*\*\*(?:ENTWURF|DRAFT)\b/im.test(sectionText);
+  const groupMap = lang === 'de'
+    ? { Neu: 'feat', Behoben: 'fix', Technik: 'other' }
+    : { New: 'feat', Fixed: 'fix', Technical: 'other' };
+  const rawGroups = {};
+  let current = null;
+  for (const line of sectionLines) {
+    const heading = /^###\s+(.+?)\s*$/.exec(line);
+    if (heading) {
+      current = groupMap[heading[1]] || null;
+      if (current && !rawGroups[current]) rawGroups[current] = [];
+      continue;
+    }
+    if (current && rawGroups[current]) rawGroups[current].push(line);
+  }
+  const groups = { feat: '', fix: '', other: '' };
+  for (const key of ['feat', 'fix', 'other']) {
+    if (!rawGroups[key]) continue;
+    const contentLines = rawGroups[key].slice();
+    while (contentLines.length && !contentLines[0].trim()) contentLines.shift();
+    while (contentLines.length && !contentLines[contentLines.length - 1].trim()) contentLines.pop();
+    groups[key] = contentLines.join('\n');
+  }
+  return { draft, groups };
+}
+
+function renderChangelogBullets(lang, version, groups) {
   const labels = LABELS[lang];
   const lines = [];
   let count = 0;
   for (const key of ['feat', 'fix', 'other']) {
-    if (!groups[key].length) continue;
-    const heading = lang === 'de' ? `${labels[key]} in ${version}` : `${labels[key]} in ${version}`;
-    lines.push(`### ${heading}`, '');
-    for (const entry of groups[key]) lines.push(entry.bullet);
+    const content = groups && groups[key];
+    if (!content || !content.trim()) continue;
+    lines.push(`### ${labels[key]} in ${version}`, '');
+    lines.push(...content.split('\n'));
     lines.push('');
-    count += groups[key].length;
+    count += 1;
   }
   if (count === 0) lines.push(labels.empty, '');
   return lines;
 }
 
-function renderReleaseNotes(version, oldVersion, groups, parsed) {
-  const deFooter = updateFooterVersions(parsed.deFooter, oldVersion, version);
-  const enFooter = updateFooterVersions(parsed.enFooter, oldVersion, version);
+function renderReleaseNotes(version, deSection, enSection, parsed) {
+  const draft = Boolean((deSection && deSection.draft) || (enSection && enSection.draft));
   const lines = [
     `# Destiny 2 Tool by FreakItOut ${version}`,
-    '',
-    `<!-- ${LABELS.de.draftComment} -->`,
-    '> **ENTWURF / DRAFT** – automatisch aus Commits generiert, bitte Texte prüfen, übersetzen und die Entwurfsmarkierungen entfernen.',
-    '',
+    ''
+  ];
+  if (draft) {
+    lines.push(
+      `<!-- ${LABELS.de.draftComment} -->`,
+      '> **ENTWURF / DRAFT** – aus den Changelog-Abschnitten übernommen, bitte Texte prüfen, übersetzen und die Entwurfsmarkierungen entfernen.',
+      ''
+    );
+  }
+  lines.push(
     '[Deutsch](#deutsch) · [English](#english)',
     '',
     '---',
     '',
     '## Deutsch',
     '',
-    `Version ${version} – Entwurf der Änderungen (bitte prüfen).`,
-    '',
-    ...renderBullets('de', version, groups),
-    deFooter,
+    ...renderChangelogBullets('de', version, deSection.groups),
+    parsed.deFooter,
     '',
     '---',
     '',
     '## English',
-    '',
-    `<!-- ${LABELS.en.draftComment} -->`,
-    '> **DRAFT** – automatically generated from commits, please review/translate and remove draft markers.',
-    '',
-    `Version ${version} – draft of changes (please review).`,
-    '',
-    ...renderBullets('en', version, groups),
-    enFooter,
     ''
-  ];
+  );
+  if (draft) {
+    lines.push(
+      `<!-- ${LABELS.en.draftComment} -->`,
+      '> **DRAFT** – copied from the changelog sections, please review/translate and remove draft markers.',
+      ''
+    );
+  }
+  lines.push(
+    ...renderChangelogBullets('en', version, enSection.groups),
+    parsed.enFooter,
+    ''
+  );
   return `${lines.join('\n')}\n`;
 }
 
@@ -295,7 +358,7 @@ function printChecklist(version) {
   console.log('');
   console.log(`CHECKLISTE für ${version}:`);
   console.log('  [ ] CHANGELOG.md / CHANGELOG.en.md: Entwurf prüfen, ergänzen und Texte prüfen/übersetzen.');
-  console.log('  [ ] RELEASE_NOTES.md: Release-Notes-Text schreiben bzw. Entwurf prüfen/übersetzen und Entwurfsmarkierungen entfernen.');
+  console.log('  [ ] RELEASE_NOTES.md: abgeleiteten Entwurf prüfen/übersetzen und Entwurfsmarkierungen entfernen.');
   console.log('  [ ] node tools/release-check.js (bzw. npm run release:check) ausführen.');
   console.log('  [ ] npm run sync:le ausführen (falls die Lenastheo-Edition mitgepflegt wird).');
   console.log('  [ ] npm run release:all für Build/Veröffentlichung ausführen.');
@@ -359,12 +422,17 @@ let pkg = null;
 try { pkg = JSON.parse(files['package.json'].text); } catch (error) { abort('package.json ist kein gültiges JSON. Es wurde keine Datei verändert.'); }
 const oldVersion = String((pkg && pkg.version) || '');
 if (!SEMVER.test(oldVersion)) abort(`package.json enthält keine gültige Version (gefunden: "${oldVersion || '(fehlt)'}"). Es wurde keine Datei verändert.`);
-if (compareSemver(newVersion, oldVersion) <= 0) {
+const comparison = compareSemver(newVersion, oldVersion);
+if (args.noBump) {
+  if (comparison < 0) {
+    abort(`Die neue Version ${newVersion} darf nicht kleiner als die aktuelle Version ${oldVersion} in package.json sein (--no-bump). Es wurde keine Datei verändert.`);
+  }
+} else if (comparison <= 0) {
   abort(`Die neue Version ${newVersion} muss größer als die aktuelle Version ${oldVersion} in package.json sein. Es wurde keine Datei verändert.`);
 }
 
 // ---- Release-Notes-Struktur sicher parsen (vor jedem Schreibzugriff) ----
-const parsedNotes = parseReleaseNotes(files['RELEASE_NOTES.md'].text, oldVersion);
+const parsedNotes = parseReleaseNotes(files['RELEASE_NOTES.md'].text, oldVersion, newVersion);
 if (!parsedNotes.ok) {
   console.error(`WARNUNG: RELEASE_NOTES.md konnte nicht sicher geparst werden: ${parsedNotes.reason}`);
   abort('RELEASE_NOTES.md bleibt unangetastet; es wurde keine Datei verändert.');
@@ -376,7 +444,7 @@ if (inside.error || inside.status !== 0 || inside.stdout.trim() !== 'true') {
   abort('Zielprojekt ist kein Git-Repository (Commits/Tags nicht lesbar). Es wurde keine Datei verändert.');
 }
 const tagCheck = runGit(root, ['rev-parse', '-q', '--verify', `refs/tags/v${newVersion}`]);
-if (!tagCheck.error && tagCheck.status === 0) {
+if (!args.noBump && !tagCheck.error && tagCheck.status === 0) {
   abort(`Git-Tag v${newVersion} existiert bereits. Es wurde keine Datei verändert.`);
 }
 const commits = collectCommits(root);
@@ -402,14 +470,23 @@ for (const [relative, lang] of [['CHANGELOG.md', 'de'], ['CHANGELOG.en.md', 'en'
     detail: `neuen Entwurfsabschnitt "## [${newVersion}] – ${date}" vor dem obersten "## [" eingefügt`
   });
 }
-const notesText = renderReleaseNotes(newVersion, oldVersion, commits.groups, parsedNotes);
+const changelogTexts = {};
+for (const change of changelogChanges) {
+  changelogTexts[change.relative] = change.skip ? change.file.text : change.newText;
+}
+const deSection = extractChangelogSection(changelogTexts['CHANGELOG.md'], newVersion, 'de');
+const enSection = extractChangelogSection(changelogTexts['CHANGELOG.en.md'], newVersion, 'en');
+if (!deSection || !enSection) {
+  abort(`Changelog-Abschnitt für ${newVersion} konnte nicht ausgewertet werden (DE: ${deSection ? 'ok' : 'fehlt'}, EN: ${enSection ? 'ok' : 'fehlt'}). Es wurde keine Datei verändert.`);
+}
+const notesText = renderReleaseNotes(newVersion, deSection, enSection, parsedNotes);
 const notesFile = files['RELEASE_NOTES.md'];
 
 const summary = [];
 if (args.noBump) summary.push('Versionsbump übersprungen (--no-bump).');
 else summary.push(`Version ${oldVersion} → ${newVersion} (package.json, Manifest, READMEs)`);
 for (const change of changelogChanges) summary.push(`${change.relative}: ${change.detail}`);
-summary.push(`RELEASE_NOTES.md: neuer Entwurf (Titel, DE/EN-Bullets, wiederkehrende Abschnitte ab "### Downloads" erhalten)`);
+summary.push(`RELEASE_NOTES.md: aus den Changelog-Abschnitten abgeleitet (Titel, DE/EN-Bullets, wiederkehrende Abschnitte ab "### Downloads" erhalten)`);
 
 const countCommits = commits.groups.feat.length + commits.groups.fix.length + commits.groups.other.length;
 console.log(`Release vorbereiten: ${oldVersion} → ${newVersion} in ${root}`);

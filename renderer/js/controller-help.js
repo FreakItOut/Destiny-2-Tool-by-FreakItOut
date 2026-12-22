@@ -95,12 +95,6 @@ function ensureHelpModal() {
   helpModal.addEventListener('click', (event) => {
     if (event.target === helpModal || event.target.closest('[data-controller-help-close]')) closeControllerHelp();
   });
-  document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || !helpModal || helpModal.classList.contains('hidden')) return;
-    event.preventDefault();
-    event.stopPropagation();
-    closeControllerHelp();
-  }, true);
   return helpModal;
 }
 
@@ -125,7 +119,7 @@ export function openControllerHelp(getConfig) {
       (comboHtml ? `<div class="controller-help-table">${comboHtml}</div>` : '') +
       `<p class="controller-help-note">${data.note}</p>`;
   }
-  modalOpen(modal);
+  modalOpen(modal, { onEscape: closeControllerHelp });
 }
 
 export function closeControllerHelp() {

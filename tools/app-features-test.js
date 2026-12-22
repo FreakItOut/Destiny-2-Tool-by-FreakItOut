@@ -448,6 +448,10 @@ check('Update-Hinweis: Toast und Einstellungen',
 
 // 1.20.0 Teil 2: Fortschritt/Abbrechen, Verlauf, Aufräumen, Controller-Hilfe
 const uiSource = read('renderer/js/ui.js');
+const diffSource = read('renderer/js/inventory-diff.js');
+const changelogSource = read('renderer/js/changelog.js');
+const onboardingSource = read('renderer/js/onboarding.js');
+const portableSource = read('electron/portable-import.js');
 const controllerHelp = read('renderer/js/controller-help.js');
 const palette = read('renderer/js/palette.js');
 check('Fortschritts-UI wiederverwendbar exportiert',
@@ -534,6 +538,126 @@ check('Verdecktes Overlay: gedrosselter Hinweis-IPC',
   preload.includes('notifyMessage') &&
   main.includes("ipcMain.handle('notify:message'") &&
   main.includes('if (SMOKE || SCREENSHOT) return { ok: true, skipped: true };'));
+
+// 1.21.0 Teil 1: Aufräum-Schutz, Verlaufsgruppen, Aufräum-Hinweis, Auto-Diff
+check('Aufräumen: Favoriten und Loadouts geschützt',
+  inventory.includes('function cleanupLoadoutProtection()') &&
+  inventory.includes('cleanupProtectedByLoadout(item, loadoutProtection)') &&
+  inventory.includes('rules.keepFavorites !== false && isFav(item)') &&
+  inventory.includes('rules.keepLoadouts !== false && cleanupProtectedByLoadout') &&
+  inventory.includes("data-cleanup-rule=\"favorites\" checked") &&
+  inventory.includes("data-cleanup-rule=\"loadouts\" checked") &&
+  inventory.includes('Favoriten behalten') &&
+  inventory.includes('In Loadouts verwendete Items behalten') &&
+  inventory.includes('keepFavorites: true') &&
+  inventory.includes('keepLoadouts: true'));
+check('Verlauf: Gruppen mit Einzel- und Gruppen-Undo',
+  inventory.includes('function createHistoryGroup(') &&
+  inventory.includes('function historyGroupStatus(') &&
+  inventory.includes('function undoHistoryGroup(') &&
+  inventory.includes('batchGroup = createHistoryGroup(') &&
+  inventory.includes("kind: 'batch'") &&
+  inventory.includes('data-history-group-undo') &&
+  inventory.includes('data-history-toggle') &&
+  inventory.includes('data-history-entries') &&
+  inventory.includes('Gruppe rückgängig') &&
+  inventory.includes('Teilweise') &&
+  inventory.includes('const ACTION_HISTORY_LIMIT = 25') &&
+  inventory.includes('actionHistory.filter((group) => historyGroupOpenCount(group) > 0)') &&
+  inventory.includes('groups: () => actionHistory.map'));
+check('Aufräum-Hinweis: System-Toast und In-App-Aktion öffnen Modal',
+  main.includes("showSystemNotification('Aufräum-Vorschlag', 'Der wöchentliche Aufräum-Lauf ist fällig.', false, 'cleanup')") &&
+  main.includes("if (action === 'cleanup')") &&
+  main.includes("send('app:openInventoryCleanup'") &&
+  preload.includes("onOpenInventoryCleanup: (callback) => subscribe('app:openInventoryCleanup', callback)") &&
+  app.includes('api.onOpenInventoryCleanup') &&
+  app.includes('function openCleanupFromNotice()') &&
+  app.includes("label: 'Aufräumen'") &&
+  inventory.includes('function openCleanup()') &&
+  inventory.includes('if (detail.cleanup)') &&
+  inventory.includes('openCleanup,'));
+check('Auto-Abgleich: reiner Diff, Datenstatus und Benachrichtigungs-Historie',
+  diffSource.includes('export function diffInventorySnapshots(') &&
+  diffSource.includes('export function autoRefreshSummaryText(') &&
+  diffSource.includes('export function autoRefreshHasChanges(') &&
+  diffSource.includes('Letzter Auto-Abgleich:') &&
+  diffSource.includes('keine Änderungen') &&
+  inventory.includes('diffInventorySnapshots(previousSnapshot, data)') &&
+  inventory.includes('autoRefreshSummaryText') &&
+  inventory.includes('addNotificationHistory') &&
+  inventory.includes('data-auto-refresh-summary') &&
+  inventory.includes("localStorage.setItem('d2inv.lastAutoRefresh'") &&
+  uiSource.includes('export function addNotificationHistory(') &&
+  app.includes('syncAutoRefreshStatusUi') &&
+  app.includes('data-auto-refresh-row') &&
+  app.includes('Letzter Auto-Abgleich') &&
+  app.includes('autoRefreshSummaryText'));
+
+// 1.21.0 Teil 2: Gemeinsames Modal-Verhalten und Portable-Datenübernahme
+check('Modals: gemeinsamer Stack, Fokusfang, ESC und ARIA',
+  uiSource.includes('export function wireModalA11y(') &&
+  uiSource.includes('export function closeTopModalFromUi()') &&
+  uiSource.includes('export function hasOpenModal()') &&
+  uiSource.includes('function onGlobalModalKeydown(') &&
+  uiSource.includes("key === 'Escape'") &&
+  uiSource.includes('event.isComposing') &&
+  uiSource.includes("key === 'Tab'") &&
+  uiSource.includes('previousFocus') &&
+  uiSource.includes('aria-modal') &&
+  uiSource.includes('export function confirmDialog(') &&
+  uiSource.includes('onEscape: requestCancel'));
+check('Modals: Module nutzen Schließfunktionen und ARIA',
+  changelogSource.includes('export function closeChangelog()') &&
+  changelogSource.includes("modalOpen(modal, {") &&
+  changelogSource.includes('onEscape: closeChangelog') &&
+  changelogSource.includes('aria-modal') &&
+  changelogSource.includes('aria-labelledby') &&
+  onboardingSource.includes('modalOpen(current, { onEscape: close') &&
+  onboardingSource.includes('modalClose(modal)') &&
+  onboardingSource.includes('aria-labelledby') &&
+  controllerHelp.includes('modalOpen(modal, { onEscape: closeControllerHelp })') &&
+  settings.includes("modalOpen(modal, { onEscape: close })") &&
+  settings.includes('modalOpen(testModal, { onEscape: hideControllerTest })') &&
+  settings.includes('modalClose(testModal)') &&
+  inventory.includes('modalOpen(modal, { onEscape: closeHistoryModal })') &&
+  inventory.includes('modalOpen(modal, { onEscape: closeCleanupModal })') &&
+  inventory.includes('skipAria: true') &&
+  inventory.includes('openClass: \'open\'') &&
+  inventory.includes('modalOpen(backdrop, {'));
+check('Modals: Controller-B kennt alle Modals',
+  app.includes('closeTopModalFromUi') &&
+  app.includes('hasOpenModal') &&
+  app.includes('window.__d2CloseTopModal = closeTopModal;') &&
+  app.includes('const progressModal = qs(\'.inv-progress-modal:not(.hidden)\')') &&
+  app.includes('const changelog = qs(\'#changelogModal\')') &&
+  app.includes('closeChangelog();') &&
+  app.includes('const onboardingModal = qs(\'#onboardingModal\')') &&
+  app.includes('const controllerHelp = qs(\'#controllerHelpModal\')'));
+check('Portable-Import: Helfer, IPC, Relaunch und Settings-UI',
+  portableSource.includes('function resolvePortableSource(') &&
+  portableSource.includes('function importPortableData(') &&
+  portableSource.includes("config.json.before-portable-import") &&
+  portableSource.includes("'backups'") &&
+  !portableSource.includes("'cache'") &&
+  !portableSource.includes("'logs'") &&
+  main.includes("require('./portable-import')") &&
+  main.includes('function importPortableDataFromRenderer(') &&
+  main.includes("ipcMain.handle('app:importPortableData'") &&
+  main.includes("properties: ['openDirectory']") &&
+  main.includes('const restart = payload.restart !== false;') &&
+  main.includes('restart: input.restart !== false') &&
+  main.includes('app.relaunch()') &&
+  main.includes('app.exit(0)') &&
+  main.includes('createBackup: () => createConfigBackup()') &&
+  preload.includes("appImportPortableData: (payload) => ipcRenderer.invoke('app:importPortableData', payload || {})") &&
+  index.includes('portableImportBtn') &&
+  index.includes('Daten aus portablem Ordner übernehmen…') &&
+  index.includes('Nur beim Wechsel von der portablen auf die Installationsversion nötig. Übernimmt Konfiguration, Loadouts und Anmeldung; die bestehende Konfiguration wird vorher gesichert. Danach startet die App neu. Anmeldung gilt nur für denselben Windows-Benutzer auf diesem PC.') &&
+  settings.includes('portableImportBtn') &&
+  settings.includes('api.appImportPortableData({})') &&
+  settings.includes('confirmDialog({') &&
+  settings.includes('Daten übernommen. Die App startet neu') &&
+  read('renderer/js/i18n-en.js').includes('Daten aus portablem Ordner übernehmen…'));
 
 if (failures) {
   console.error(`\n${failures} von ${checks} Prüfungen fehlgeschlagen.`);

@@ -1,5 +1,5 @@
 import { BUTTONS } from './controller.js';
-import { qs, qsa, escapeHtml, formatAccelerator, toast, modalOpen, modalClose, clamp, debounce } from './ui.js';
+import { qs, qsa, escapeHtml, formatAccelerator, toast, modalOpen, modalClose, confirmDialog, clamp, debounce } from './ui.js';
 import { BINDING_ACTIONS } from './settings-bindings.js';
 import { icon } from './icons.js';
 import { openChangelog } from './changelog.js';
@@ -1151,7 +1151,7 @@ export function initSettings({
     document.body.classList.add('settings-open');
     setTab(['overlay', 'overlaybar', 'controller', 'steam', 'display', 'behavior', 'security', 'bungie', 'diag', 'about'].includes(tab) ? tab : 'overlay');
     applySettingsAdvanced();
-    modalOpen(modal);
+    modalOpen(modal, { onEscape: close });
     if (settingsSearchInput) {
       settingsSearchInput.value = '';
       applySettingsSearch();
@@ -3031,6 +3031,34 @@ export function initSettings({
       toast(result && result.ok ? `Konfiguration gesichert. ${result.note || ''}` : (result && result.error) || 'Sichern fehlgeschlagen.', result && result.ok ? 'success' : 'error', 4200);
     });
   }
+  const portableImportBtn = qs('#portableImportBtn');
+  if (portableImportBtn) {
+    portableImportBtn.addEventListener('click', async () => {
+      if (!api || typeof api.appImportPortableData !== 'function') return;
+      const confirmed = await confirmDialog({
+        title: 'Daten aus portablem Ordner übernehmen?',
+        lines: ['Die aktuelle Konfiguration wird vorher gesichert. Danach startet die App neu.'],
+        confirmLabel: 'Übernehmen',
+        cancelLabel: 'Abbrechen'
+      });
+      if (!confirmed) return;
+      portableImportBtn.disabled = true;
+      try {
+        const result = await api.appImportPortableData({});
+        if (result && result.ok) {
+          toast('Daten übernommen. Die App startet neu …', 'success', 4200);
+        } else if (result && result.canceled) {
+          // Ordnerauswahl abgebrochen: keine Änderung.
+        } else {
+          toast((result && result.error) || 'Datenübernahme fehlgeschlagen.', 'error', 5200);
+        }
+      } catch (error) {
+        toast(error.message || String(error), 'error', 4200);
+      } finally {
+        portableImportBtn.disabled = false;
+      }
+    });
+  }
   qs('#bungieApiKey').addEventListener('change', async (event) => {    const value = String(event.target.value || '').trim();
     if (!value) return; // leer = unverändert
     const result = await api.bungieSetApiKey(value);
@@ -3803,7 +3831,7 @@ export function initSettings({
 
   function openControllerTest() {
     if (!testModal) return;
-    testModal.classList.remove('hidden');
+    modalOpen(testModal, { onEscape: hideControllerTest });
     // Initial-Zustand laden
     api.getGamepadState().then(updateControllerTest).catch(() => {});
   }
@@ -3811,7 +3839,7 @@ export function initSettings({
   // Test-Fenster ausblenden und die Combo-Aufnahme freigeben. Sonst
   // bleibt capturing true und A/Klicks werden nirgends mehr ausgeführt.
   function hideControllerTest() {
-    if (testModal) testModal.classList.add('hidden');
+    if (testModal) modalClose(testModal);
     if (controller) controller.stopCapture('test-closed');
   }
 
@@ -3852,6 +3880,7 @@ export function initSettings({
   return {
     open,
     close,
+    hideControllerTest,
     isOpen: () => isOpen,
     refresh,
     setTab,

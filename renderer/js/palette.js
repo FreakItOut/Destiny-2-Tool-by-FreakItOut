@@ -242,7 +242,7 @@ export function createPalette(ctx) {
     loadPaletteInventory();
     paletteInput.value = '';
     renderPalette();
-    modalOpen(paletteModal);
+    modalOpen(paletteModal, { onEscape: closePalette });
     setTimeout(() => paletteInput.focus(), 40);
   }
 

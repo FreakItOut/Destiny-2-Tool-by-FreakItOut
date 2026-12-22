@@ -5,7 +5,7 @@
 // Alle Berechnungen laufen lokal auf dem bereits geladenen Inventar.
 // Netzwerkzugriffe gibt es nur für Xûr (Bungie-API, auf Knopfdruck).
 
-import { formatDuration, positionFixedTip } from './ui.js';
+import { formatDuration, positionFixedTip, modalOpen, modalClose } from './ui.js';
 import { BREAKER_LABELS, championTypes } from './champions.js';
 import { renderBuildCard } from './build-card.js';
 import { nextDailyReset, nextWeeklyReset } from './clock.js';
@@ -4484,7 +4484,7 @@ let transferJobsState = null;
     document.body.appendChild(vendorItemRoot);
     vendorItemRoot.addEventListener('click', (event) => {
       if (event.target === vendorItemRoot || event.target.closest('[data-vendor-item-close]')) {
-        vendorItemRoot.classList.add('hidden');
+        modalClose(vendorItemRoot);
         return;
       }
       const subOffer = event.target.closest('[data-vendor-suboffer]');
@@ -4564,7 +4564,7 @@ let transferJobsState = null;
       }
       if (event.target.closest('[data-vendor-item-search]') && vendorItemDetail) {
         const name = vendorItemDetail.item.name;
-        vendorItemRoot.classList.add('hidden');
+        modalClose(vendorItemRoot);
         if (ctx.searchFor) ctx.searchFor(name);
         return;
       }
@@ -4827,7 +4827,11 @@ let transferJobsState = null;
   function renderVendorItemDetail() {
     const root = ensureVendorItemRoot();
     root.querySelector('.cmp-body').innerHTML = vendorItemDetailHtml(vendorItemDetail);
-    root.classList.remove('hidden');
+    modalOpen(root, {
+      skipAria: true,
+      onEscape: () => modalClose(root),
+      initialFocus: '[data-vendor-item-close]'
+    });
   }
 
   function mergeVendorOffer(offer) {
@@ -7980,9 +7984,6 @@ let transferJobsState = null;
         `<footer><button type="button" class="btn ghost small" data-record-pin="${record.hash}">${recordTracked.some((entry) => entry.hash === record.hash) ? 'Nicht mehr verfolgen' : 'Triumph verfolgen'}</button></footer>` +
       `</article>`;
     document.body.appendChild(overlay);
-    const onKey = (event) => { if (event.key === 'Escape') closeRecordOverlay(); };
-    overlay.__onKey = onKey;
-    document.addEventListener('keydown', onKey);
     overlay.addEventListener('click', (event) => {
       if (event.target.closest('[data-record-close]')) {
         closeRecordOverlay();
@@ -7995,12 +7996,17 @@ let transferJobsState = null;
         render();
       }
     });
+    modalOpen(overlay, {
+      skipAria: true,
+      onEscape: closeRecordOverlay,
+      initialFocus: '.dim-record-close'
+    });
   }
 
   function closeRecordOverlay() {
     const overlay = document.querySelector('.dim-record-overlay');
     if (!overlay) return;
-    if (overlay.__onKey) document.removeEventListener('keydown', overlay.__onKey);
+    modalClose(overlay);
     overlay.remove();
   }
 
@@ -8401,7 +8407,7 @@ let transferJobsState = null;
       '</div>';
       document.body.appendChild(helpRoot);
       helpRoot.addEventListener('click', (event) => {
-        if (event.target === helpRoot || event.target.closest('[data-help-close]')) helpRoot.classList.add('hidden');
+        if (event.target === helpRoot || event.target.closest('[data-help-close]')) modalClose(helpRoot);
       });
       helpRoot.addEventListener('input', (event) => {
         if (event.target.closest('[data-help-search]')) renderHelpList(event.target.value);
@@ -8410,7 +8416,11 @@ let transferJobsState = null;
     const search = helpRoot.querySelector('[data-help-search]');
     search.value = String(query || '');
     renderHelpList(query);
-    helpRoot.classList.remove('hidden');
+    modalOpen(helpRoot, {
+      skipAria: true,
+      onEscape: () => modalClose(helpRoot),
+      initialFocus: '[data-help-search]'
+    });
     search.focus();
   }
 

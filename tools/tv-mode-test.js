@@ -13,9 +13,11 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { logRetry, logRetrySummary } = require('./visual-retry');
 
 const ROOT = path.resolve(__dirname, '..');
 const HARNESS = path.join(__dirname, 'e2e');
+const TEST_NAME = 'TV-Modus';
 const ELECTRON = process.execPath;
 
 function staticChecks() {
@@ -80,12 +82,18 @@ function runHarness() {
 app.disableHardwareAcceleration();
 app.whenReady().then(async () => {
   const problems = staticChecks();
+  const edition = /lenastheo/i.test(path.basename(ROOT)) ? 'LE' : 'STD';
+  let retries = 0;
   let result = await runHarness();
   if (!result.ok) {
+    const cause = result.error || 'Harness lieferte keine Daten';
     await new Promise((resolve) => setTimeout(resolve, 1500));
     result = await runHarness();
+    retries += 1;
+    logRetry(TEST_NAME, edition, cause, result.ok);
   }
   if (!result.ok) {
+    logRetrySummary(retries);
     console.error(`TV-Modus-Test fehlgeschlagen: ${result.error || 'keine Daten'}`);
     if (result.output) console.error(result.output.split('\n').slice(-12).join('\n'));
     app.exit(1);
@@ -117,6 +125,7 @@ app.whenReady().then(async () => {
   if (probe.pieces && !probe.tipHidden) problems.push('Picker: Tooltip bleibt nach Fokusverlust sichtbar.');
   if (probe.minFont > 10.001) problems.push(`TV-Modus: Kleinster Text ${probe.minFont} px (erwartet ≤ 10 px berechnet).`);
 
+  logRetrySummary(retries);
   if (problems.length) {
     console.error(`TV-Modus: ${problems.length} Problem(e)`);
     for (const problem of problems.slice(0, 20)) console.error('  ' + problem);

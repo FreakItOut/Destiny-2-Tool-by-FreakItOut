@@ -180,6 +180,7 @@ const PORTABLE_DIR = (function applyPortableDataDir() {
 })();
 
 const config = require('./config');
+const { importPortableData } = require('./portable-import');
 
 // Manifest-Spielsprache (unabhängig von der UI-Sprache).
 function contentLanguage() {
@@ -803,7 +804,7 @@ function notificationAllowed(category, message) {
   return !notificationQuietNow();
 }
 
-function showSystemNotification(title, message, force) {
+function showSystemNotification(title, message, force, action) {
   if (!force && !notificationAllowed('')) return;
   let shown = false;
   try {
@@ -811,6 +812,9 @@ function showSystemNotification(title, message, force) {
       const toast = new Notification({ title: title || APP_NAME, body: String(message || ''), icon: iconPath('icon.png') });
       toast.on('click', () => {
         try { showWindow(); } catch (error) { /* egal */ }
+        if (action === 'cleanup') {
+          try { send('app:openInventoryCleanup', { at: Date.now() }); } catch (error) { /* egal */ }
+        }
       });
       toast.show();
       shown = true;
@@ -9783,6 +9787,57 @@ function migrateConfig(mode) {
   }
 }
 
+async function importPortableDataFromRenderer(payload = {}) {
+  const requestedPath = typeof payload.path === 'string' ? payload.path.trim().slice(0, 2000) : '';
+  const restart = payload.restart !== false;
+  let sourcePath = requestedPath;
+  if (!sourcePath) {
+    if (!win || win.isDestroyed()) return { ok: false, error: 'Fenster nicht verfügbar.' };
+    const result = await dialog.showOpenDialog(win, {
+      title: 'Daten aus portablem Ordner übernehmen',
+      properties: ['openDirectory']
+    });
+    if (result.canceled || !result.filePaths || !result.filePaths.length) return { ok: false, canceled: true };
+    sourcePath = result.filePaths[0];
+  }
+  const result = importPortableData({
+    sourcePath,
+    targetDir: app.getPath('userData'),
+    createBackup: () => createConfigBackup()
+  });
+  if (!result || !result.ok) {
+    logWarn('Portable-Datenübernahme fehlgeschlagen', { error: (result && result.error) || 'unbekannt' });
+    return { ok: false, error: (result && result.error) || 'Datenübernahme fehlgeschlagen.' };
+  }
+  logInfo('Portable-Daten übernommen', {
+    source: path.basename(result.sourceDir || ''),
+    backup: result.backup ? path.basename(String(result.backup)) : '',
+    backupsCopied: Number(result.backupsCopied) || 0
+  });
+  if (!restart) {
+    try {
+      config.load();
+      if (typeof applyConfigRuntime === 'function') applyConfigRuntime();
+      if (typeof updateTray === 'function') updateTray();
+    } catch (error) {
+      logWarn('Konfiguration nach Portable-Import nicht neu geladen', { error: error.message || String(error) });
+    }
+  } else {
+    setTimeout(() => {
+      try { app.relaunch(); } catch (error) { /* egal */ }
+      app.exit(0);
+    }, 250);
+  }
+  return {
+    ok: true,
+    source: result.source,
+    sourceDir: result.sourceDir,
+    backup: result.backup || '',
+    backupsCopied: Number(result.backupsCopied) || 0,
+    restarted: restart
+  };
+}
+
 function appDataInfo() {
   let tokenReadable = false;
   try { tokenReadable = Boolean(oauthAccessToken() || oauthRefreshTokenValue()); } catch (error) { tokenReadable = false; }
@@ -13168,7 +13223,7 @@ function checkCleanupSchedule() {
     config.set({ behavior: { cleanupSchedule: { ...schedule, lastRun: key } } });
     send('cleanup:due', { at: Date.now() });
     if (notificationAllowed('cleanup', 'Der wöchentliche Aufräum-Lauf ist fällig.')) {
-      showSystemNotification('Aufräum-Vorschlag', 'Der wöchentliche Aufräum-Lauf ist fällig.');
+      showSystemNotification('Aufräum-Vorschlag', 'Der wöchentliche Aufräum-Lauf ist fällig.', false, 'cleanup');
     }
   } catch (error) {
     // Scheduler ist optional.
@@ -13986,6 +14041,10 @@ function registerIpc() {
   });
 
   ipcMain.handle('app:migrateConfig', (event, mode) => migrateConfig(String(mode || '')));
+  ipcMain.handle('app:importPortableData', (event, payload) => {
+    const input = payload && typeof payload === 'object' ? payload : {};
+    return importPortableDataFromRenderer({ path: input.path, restart: input.restart !== false });
+  });
   ipcMain.handle('security:setPin', (event, pin) => securitySetPin(ipcString(pin, 32)));
   ipcMain.handle('security:verifyPin', (event, pin) => securityVerifyPin(ipcString(pin, 32)));
   ipcMain.handle('security:setReadOnly', (event, enabled) => securitySetReadOnly(enabled === true));

@@ -6,7 +6,8 @@
 // Alle Datenfunktionen über die Bungie-API (Komponenten 100,102,200,
 // 201,205,300,304,305).
 
-import { qs, toast, escapeHtml, positionFixedTip, modalOpen, modalClose, openProgressDialog } from './ui.js';
+import { qs, toast, escapeHtml, positionFixedTip, modalOpen, modalClose, openProgressDialog, addNotificationHistory } from './ui.js';
+import { diffInventorySnapshots, autoRefreshSummaryText, autoRefreshHasChanges } from './inventory-diff.js';
 import { championTypes, championSource, championOverride, setChampionOverride, championGroupKey, championFrameLabel, championGroupSuggestion, CHAMPION_NAMES, CHAMPION_SHORT, CHAMPION_COLORS } from './champions.js';
 import { loadoutSearchText, pinLoadout, toggleLoadoutTag } from './loadouts/model.js';
 import { record as recordJournal, undo as journalUndo, redo as journalRedo, canUndo as journalCanUndo, canRedo as journalCanRedo } from './journal.js';
@@ -894,15 +895,23 @@ body.pad-active .inv-popup-pad-hint { display: flex; }
 .inv-progress-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .inv-history-actions { display: flex; justify-content: flex-end; }
 .inv-history-list { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; min-height: 40px; }
+.inv-history-group { display: flex; flex-direction: column; gap: 4px; }
 .inv-history-row { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border: 1px solid #2a3548; border-radius: 7px; background: rgba(255,255,255,0.03); }
+.inv-history-row[data-history-group-head] { cursor: pointer; }
 .inv-history-row.undone { opacity: 0.68; }
+.inv-history-toggle { flex: 0 0 auto; width: 22px; height: 22px; border: 1px solid #2a3548; border-radius: 5px; background: rgba(255,255,255,0.04); color: #cfd7e3; font: inherit; font-size: 11px; line-height: 1; cursor: pointer; }
+.inv-history-entries { display: flex; flex-direction: column; gap: 4px; margin-left: 26px; padding-left: 8px; border-left: 2px solid #1e2838; }
+.inv-history-entry { display: flex; align-items: center; gap: 8px; padding: 5px 7px; border: 1px solid #222d3d; border-radius: 6px; background: rgba(255,255,255,0.02); }
+.inv-history-entry.undone { opacity: 0.65; }
 .inv-history-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .inv-history-main strong { font-size: 12px; color: #e8ecf2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inv-history-meta { font-size: 10.5px; color: #9aa6b6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inv-history-status { font-size: 10px; padding: 2px 7px; border-radius: 999px; border: 1px solid #2a3548; color: #9aa6b6; white-space: nowrap; }
 .inv-history-status.open { color: #f3c66a; border-color: #6b5626; }
+.inv-history-status.partial { color: #e0b070; border-color: #6b5626; }
 .inv-history-status.done { color: #7bd88f; border-color: #2f5c3a; }
 .inv-history-status.undone { color: #9aa6b6; }
+.inventory-auto-summary { margin-top: 2px; color: #9fb0c8; font-size: 10.5px; }
 .inv-history-empty, .inv-cleanup-empty { padding: 14px; text-align: center; color: #9aa6b6; font-size: 12px; }
 .inv-cleanup-controls { display: flex; flex-direction: column; gap: 8px; }
 .inv-cleanup-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: #dbe3ee; }
@@ -1223,14 +1232,25 @@ export function createInventory(ctx) {
   if (body && body.parentNode) body.parentNode.insertBefore(undoBar, body);
   let undoAction = null;
 
-  // Sitzungs-Verlauf für umkehrbare Inventaraktionen (neueste zuerst).
+  // Sitzungs-Verlauf für umkehrbare Inventaraktionen: Gruppen (neueste
+  // zuerst). Einzelaktion = Gruppe mit 1 Eintrag, Sammelaktionen bündeln
+  // ihre Einträge in einer Gruppe. Maximal 25 Gruppen.
   const actionHistory = [];
   let actionHistorySeq = 0;
+  let historyGroupSeq = 0;
   const ACTION_HISTORY_LIMIT = 25;
+  const expandedHistoryGroups = new Set();
   let historyModal = null;
   let cleanupModal = null;
   let activeProgressDialog = null;
   let pullPostmasterRunning = false;
+  let lastAutoRefresh = null;
+  try {
+    const storedAuto = JSON.parse(window.localStorage.getItem('d2inv.lastAutoRefresh') || 'null');
+    if (storedAuto && typeof storedAuto === 'object' && Number(storedAuto.at)) lastAutoRefresh = storedAuto;
+  } catch (error) {
+    lastAutoRefresh = null;
+  }
   const bulkDelay = (ms) => (window.__D2_E2E ? 0 : ms);
 
   function setUndo(label, run, redo) {
@@ -1262,27 +1282,66 @@ export function createInventory(ctx) {
   // ---------- Aktionsverlauf + Undo-Stack ----------
   function historyStatusLabel(status) {
     if (status === 'undone') return 'Rückgängig gemacht';
+    if (status === 'partial') return 'Teilweise';
     if (status === 'done') return 'Erledigt';
     return 'Offen';
   }
 
+  function historyGroupStatus(group) {
+    const entries = group && Array.isArray(group.entries) ? group.entries : [];
+    if (!entries.length) return 'open';
+    if (entries.every((entry) => entry.status === 'undone')) return 'undone';
+    if (entries.some((entry) => entry.status === 'undone') && entries.some((entry) => entry.status === 'open')) return 'partial';
+    if (entries.some((entry) => entry.status === 'open')) return 'open';
+    if (entries.every((entry) => entry.status === 'done')) return 'done';
+    return 'open';
+  }
+
+  function historyGroupOpenCount(group) {
+    return (group && Array.isArray(group.entries) ? group.entries : []).filter((entry) => entry.status === 'open').length;
+  }
+
+  function historyEntryTitle(entry) {
+    const name = (entry && entry.itemName) || 'Item';
+    return entry && entry.direction ? `${name} ${entry.direction}` : name;
+  }
+
+  function createHistoryGroup(options = {}) {
+    const group = {
+      id: `hg-${Date.now().toString(36)}-${++historyGroupSeq}`,
+      at: Number(options.at) || Date.now(),
+      title: String(options.title || 'Aktion'),
+      kind: options.kind || 'single',
+      entries: [],
+      status: 'open',
+      undoneAt: 0
+    };
+    actionHistory.unshift(group);
+    while (actionHistory.length > ACTION_HISTORY_LIMIT) {
+      const removed = actionHistory.pop();
+      if (removed) expandedHistoryGroups.delete(removed.id);
+    }
+    return group;
+  }
+
   function updateHistoryUi() {
     const count = document.getElementById('inventoryHistoryCount');
-    if (count) count.textContent = String(actionHistory.length);
+    const openGroups = actionHistory.filter((group) => historyGroupOpenCount(group) > 0).length;
+    if (count) count.textContent = String(openGroups);
     const button = qs('#inventoryHistoryBtn');
     if (button) {
-      const open = actionHistory.filter((entry) => entry.status === 'open').length;
-      button.title = open ? `Aktionsverlauf (${open} offen)` : 'Aktionsverlauf mit Rückgängig';
+      button.title = openGroups ? `Aktionsverlauf (${openGroups} offen)` : 'Aktionsverlauf mit Rückgängig';
     }
     if (historyModal && !historyModal.classList.contains('hidden')) renderHistoryModalList();
   }
 
-  function recordHistory(entry) {
+  function recordHistory(entry, group) {
     if (!entry || !entry.item || !entry.item.instanceId) return null;
     const item = entry.item;
     const record = {
       id: `h-${Date.now().toString(36)}-${++actionHistorySeq}`,
       at: Date.now(),
+      groupId: group && group.id ? group.id : '',
       kind: entry.kind || 'transfer',
       item,
       itemName: item.name || 'Item',
@@ -1293,10 +1352,30 @@ export function createInventory(ctx) {
       status: 'open',
       undo: entry.undo
     };
-    actionHistory.unshift(record);
-    while (actionHistory.length > ACTION_HISTORY_LIMIT) actionHistory.pop();
+    let targetGroup = group && actionHistory.includes(group) ? group : null;
+    if (!targetGroup) {
+      targetGroup = createHistoryGroup({
+        title: historyEntryTitle(record),
+        kind: record.kind
+      });
+      record.groupId = targetGroup.id;
+    }
+    targetGroup.entries.push(record);
+    targetGroup.status = historyGroupStatus(targetGroup);
     updateHistoryUi();
     return record;
+  }
+
+  function findHistoryEntry(id) {
+    for (const group of actionHistory) {
+      const entry = (group.entries || []).find((item) => item.id === id);
+      if (entry) return entry;
+    }
+    return null;
+  }
+
+  function findHistoryGroup(id) {
+    return actionHistory.find((group) => group.id === id) || null;
   }
 
   async function undoHistoryEntry(entry, options = {}) {
@@ -1324,15 +1403,34 @@ export function createInventory(ctx) {
     return task;
   }
 
+  async function undoHistoryGroup(group) {
+    if (!group || !Array.isArray(group.entries)) return false;
+    const openEntries = group.entries.filter((entry) => entry.status === 'open');
+    if (!openEntries.length) return false;
+    // Innerhalb der Gruppe in umgekehrter Reihenfolge rückgängig machen.
+    for (const entry of openEntries.slice().reverse()) {
+      const ok = await undoHistoryEntry(entry, { silentError: true });
+      if (!ok) {
+        toast('Gruppe konnte nicht vollständig rückgängig gemacht werden.', 'error', 3400);
+        updateHistoryUi();
+        return false;
+      }
+    }
+    group.undoneAt = Date.now();
+    group.status = historyGroupStatus(group);
+    updateHistoryUi();
+    return true;
+  }
+
   async function undoAllHistory() {
-    const openEntries = actionHistory.filter((entry) => entry.status === 'open');
-    if (!openEntries.length) {
+    const openGroups = actionHistory.filter((group) => historyGroupOpenCount(group) > 0);
+    if (!openGroups.length) {
       toast('Keine offenen Aktionen zum Rückgängigmachen.', 'info', 2200);
       return false;
     }
-    // In umgekehrter Reihenfolge: zuletzt ausgeführte Aktion zuerst.
-    for (const entry of openEntries) {
-      const ok = await undoHistoryEntry(entry);
+    // actionHistory ist neueste zuerst: zuletzt ausgeführte Gruppen zuerst.
+    for (const group of openGroups) {
+      const ok = await undoHistoryGroup(group);
       if (!ok) {
         renderHistoryModalList();
         return false;
@@ -1345,23 +1443,49 @@ export function createInventory(ctx) {
     if (!historyModal) return;
     const list = historyModal.querySelector('[data-history-list]');
     const undoAllBtn = historyModal.querySelector('[data-history-undo-all]');
-    const openCount = actionHistory.filter((entry) => entry.status === 'open').length;
+    const openCount = actionHistory.filter((group) => historyGroupOpenCount(group) > 0).length;
     if (undoAllBtn) undoAllBtn.disabled = openCount === 0;
     if (!list) return;
     if (!actionHistory.length) {
       list.innerHTML = '<div class="inv-history-empty">Noch keine Aktionen im Verlauf.</div>';
       return;
     }
-    list.innerHTML = actionHistory.map((entry) => {
-      const time = new Date(entry.at).toLocaleTimeString(window.i18n ? window.i18n.locale() : 'de-DE', { hour: '2-digit', minute: '2-digit' });
-      const meta = [time, entry.direction, entry.character].filter(Boolean).join(' · ');
-      return `<div class="inv-history-row ${esc(entry.status)}" data-history-id="${esc(entry.id)}">
-        <div class="inv-history-main">
-          <strong>${esc(entry.itemName)}</strong>
-          <span class="inv-history-meta">${esc(meta)}</span>
+    const locale = window.i18n ? window.i18n.locale() : 'de-DE';
+    list.innerHTML = actionHistory.map((group) => {
+      const status = historyGroupStatus(group);
+      const expanded = expandedHistoryGroups.has(group.id);
+      const time = new Date(group.at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+      const count = (group.entries || []).length;
+      const single = count === 1 ? group.entries[0] : null;
+      const metaParts = [time];
+      if (count > 1) metaParts.push(`${count} ${count === 1 ? 'Item' : 'Items'}`);
+      else if (single) {
+        if (single.direction) metaParts.push(single.direction);
+        if (single.character) metaParts.push(single.character);
+      }
+      const meta = metaParts.filter(Boolean).join(' · ');
+      const entriesHtml = (group.entries || []).map((entry) => {
+        const entryMeta = [entry.direction, entry.character].filter(Boolean).join(' · ');
+        return `<div class="inv-history-entry ${esc(entry.status)}" data-history-entry="${esc(entry.id)}">
+          <div class="inv-history-main">
+            <strong>${esc(entry.itemName)}</strong>
+            <span class="inv-history-meta">${esc(entryMeta)}</span>
+          </div>
+          <span class="inv-history-status ${esc(entry.status)}">${esc(historyStatusLabel(entry.status))}</span>
+          ${entry.status === 'open' ? `<button type="button" class="btn ghost small" data-history-undo="${esc(entry.id)}">Rückgängig</button>` : ''}
+        </div>`;
+      }).join('');
+      return `<div class="inv-history-group ${esc(status)}" data-history-group="${esc(group.id)}">
+        <div class="inv-history-row ${esc(status)}" data-history-id="${esc(group.id)}" data-history-group-head="${esc(group.id)}">
+          <button type="button" class="inv-history-toggle" data-history-toggle="${esc(group.id)}" aria-expanded="${expanded ? 'true' : 'false'}" title="${expanded ? 'Einklappen' : 'Aufklappen'}">${expanded ? '▾' : '▸'}</button>
+          <div class="inv-history-main">
+            <strong>${esc(group.title)}</strong>
+            <span class="inv-history-meta">${esc(meta)}</span>
+          </div>
+          <span class="inv-history-status ${esc(status)}">${esc(historyStatusLabel(status))}</span>
+          ${historyGroupOpenCount(group) > 0 ? `<button type="button" class="btn ghost small" data-history-group-undo="${esc(group.id)}">Gruppe rückgängig</button>` : ''}
         </div>
-        <span class="inv-history-status ${esc(entry.status)}">${esc(historyStatusLabel(entry.status))}</span>
-        ${entry.status === 'open' ? `<button type="button" class="btn ghost small" data-history-undo="${esc(entry.id)}">Rückgängig</button>` : ''}
+        <div class="inv-history-entries${expanded ? '' : ' hidden'}" data-history-entries="${esc(group.id)}">${entriesHtml}</div>
       </div>`;
     }).join('');
   }
@@ -1405,30 +1529,43 @@ export function createInventory(ctx) {
         }
         return;
       }
+      const toggleBtn = event.target.closest('[data-history-toggle]');
+      const groupHead = event.target.closest('[data-history-group-head]');
+      if (toggleBtn || (groupHead && !event.target.closest('button'))) {
+        const id = String((toggleBtn && toggleBtn.dataset.historyToggle) || (groupHead && groupHead.dataset.historyGroupHead) || '');
+        if (!id) return;
+        if (expandedHistoryGroups.has(id)) expandedHistoryGroups.delete(id);
+        else expandedHistoryGroups.add(id);
+        renderHistoryModalList();
+        return;
+      }
+      const groupUndoBtn = event.target.closest('[data-history-group-undo]');
+      if (groupUndoBtn) {
+        event.preventDefault();
+        const group = findHistoryGroup(String(groupUndoBtn.dataset.historyGroupUndo || ''));
+        if (!group) return;
+        groupUndoBtn.disabled = true;
+        await undoHistoryGroup(group);
+        renderHistoryModalList();
+        return;
+      }
       const undoBtn = event.target.closest('[data-history-undo]');
       if (undoBtn) {
         event.preventDefault();
-        const entry = actionHistory.find((item) => item.id === undoBtn.dataset.historyUndo);
+        const entry = findHistoryEntry(String(undoBtn.dataset.historyUndo || ''));
         if (!entry) return;
         undoBtn.disabled = true;
         await undoHistoryEntry(entry);
         renderHistoryModalList();
       }
     });
-    const onKey = (event) => {
-      if (event.key !== 'Escape' || !historyModal || historyModal.classList.contains('hidden')) return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeHistoryModal();
-    };
-    document.addEventListener('keydown', onKey, true);
     return historyModal;
   }
 
   function openHistoryModal() {
     const modal = ensureHistoryModal();
     renderHistoryModalList();
-    modalOpen(modal);
+    modalOpen(modal, { onEscape: closeHistoryModal });
   }
 
   function closeHistoryModal() {
@@ -1450,13 +1587,46 @@ export function createInventory(ctx) {
     return Object.values(notes).some((value) => String(value || '').trim());
   }
 
+  // Loadout-Schutz: gespeicherte Loadouts können Items per instanceId
+  // referenzieren. Fehlt dort die Instanz (nur Hash), wird konservativ
+  // der komplette Hash geschützt. Wird bei jedem Öffnen/Neuzeichnen
+  // frisch aus der aktuellen Konfiguration berechnet.
+  function cleanupLoadoutProtection() {
+    const loadouts = (getCfg().bungie && getCfg().bungie.loadouts) || [];
+    const instanceIds = new Set();
+    const hashes = new Set();
+    for (const loadout of Array.isArray(loadouts) ? loadouts : []) {
+      const items = loadout && Array.isArray(loadout.items) ? loadout.items : [];
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue;
+        const instanceId = String(item.instanceId || item.id || '').trim();
+        const hash = String(item.hash || '').trim();
+        if (instanceId) instanceIds.add(instanceId);
+        else if (hash) hashes.add(hash);
+      }
+    }
+    return { instanceIds, hashes };
+  }
+
+  function cleanupProtectedByLoadout(item, protection) {
+    if (!item) return false;
+    const instanceId = String(item.instanceId || '').trim();
+    const hash = String(item.hash || '').trim();
+    if (instanceId && protection.instanceIds.has(instanceId)) return true;
+    if (hash && protection.hashes.has(hash)) return true;
+    return false;
+  }
+
   function cleanupCandidatesFor(characterId, rules) {
     const list = ((data && data.backpack && data.backpack[characterId]) || []).slice();
+    const loadoutProtection = cleanupLoadoutProtection();
     return list.filter((item) => {
       if (!item || !item.instanceId) return false;
       if (rules.keepGodrolls && item.godRoll) return false;
       if (rules.keepChampions && championTypes(item).length > 0) return false;
       if (rules.keepNotes && cleanupItemNote(item)) return false;
+      if (rules.keepFavorites !== false && isFav(item)) return false;
+      if (rules.keepLoadouts !== false && cleanupProtectedByLoadout(item, loadoutProtection)) return false;
       if (Number(rules.minPower) > 0 && (Number(item.power) || 0) >= Number(rules.minPower)) return false;
       return true;
     });
@@ -1470,12 +1640,14 @@ export function createInventory(ctx) {
   };
 
   function cleanupRulesFromModal() {
-    if (!cleanupModal) return { keepGodrolls: true, keepChampions: true, keepNotes: false, minPower: 0 };
+    if (!cleanupModal) return { keepGodrolls: true, keepChampions: true, keepNotes: false, keepFavorites: true, keepLoadouts: true, minPower: 0 };
     const powerInput = cleanupModal.querySelector('[data-cleanup-min-power]');
     return {
       keepGodrolls: cleanupModal.querySelector('[data-cleanup-rule="godroll"]') ? cleanupModal.querySelector('[data-cleanup-rule="godroll"]').checked === true : false,
       keepChampions: cleanupModal.querySelector('[data-cleanup-rule="champions"]') ? cleanupModal.querySelector('[data-cleanup-rule="champions"]').checked === true : false,
       keepNotes: cleanupModal.querySelector('[data-cleanup-rule="notes"]') ? cleanupModal.querySelector('[data-cleanup-rule="notes"]').checked === true : false,
+      keepFavorites: cleanupModal.querySelector('[data-cleanup-rule="favorites"]') ? cleanupModal.querySelector('[data-cleanup-rule="favorites"]').checked === true : true,
+      keepLoadouts: cleanupModal.querySelector('[data-cleanup-rule="loadouts"]') ? cleanupModal.querySelector('[data-cleanup-rule="loadouts"]').checked === true : true,
       minPower: Math.max(0, Math.round(Number(powerInput && powerInput.value) || 0))
     };
   }
@@ -1564,13 +1736,6 @@ export function createInventory(ctx) {
           cleanupUpdateCounter();
         }
       });
-      const onKey = (event) => {
-        if (event.key !== 'Escape' || !cleanupModal || cleanupModal.classList.contains('hidden')) return;
-        event.preventDefault();
-        event.stopPropagation();
-        closeCleanupModal();
-      };
-      document.addEventListener('keydown', onKey, true);
     }
     return cleanupModal;
   }
@@ -1606,6 +1771,8 @@ export function createInventory(ctx) {
         <div class="settings-checks">
           <label class="check-row"><input type="checkbox" data-cleanup-rule="godroll" checked><span>Godrolls behalten</span></label>
           <label class="check-row"><input type="checkbox" data-cleanup-rule="champions" checked><span>Champion-Brecher behalten</span></label>
+          <label class="check-row"><input type="checkbox" data-cleanup-rule="favorites" checked><span>Favoriten behalten</span></label>
+          <label class="check-row"><input type="checkbox" data-cleanup-rule="loadouts" checked><span>In Loadouts verwendete Items behalten</span></label>
           ${cleanupState.hasNotes ? '<label class="check-row"><input type="checkbox" data-cleanup-rule="notes" checked><span>Notizen behalten</span></label>' : ''}
         </div>
         <label class="inv-cleanup-row">Nur unter Power
@@ -1623,11 +1790,33 @@ export function createInventory(ctx) {
       </div>
     </div>`;
     renderCleanupList();
-    modalOpen(modal);
+    modalOpen(modal, { onEscape: closeCleanupModal });
   }
 
   function closeCleanupModal() {
     if (cleanupModal) modalClose(cleanupModal);
+  }
+
+  // Ziel für den wöchentlichen Aufräum-Hinweis (System-Toast/In-App):
+  // Inventar öffnen, bei Bedarf laden, dann direkt das Aufräum-Modal.
+  function openCleanup() {
+    if (isHidden()) open();
+    showTab('inventory');
+    if (data) {
+      try { render(); } catch (error) { /* egal */ }
+      if (data.membershipType) openCleanupModal();
+      else toast('Erst Inventar laden.', 'warning', 2200);
+      return;
+    }
+    if (!loading) refresh();
+    waitForInventory(15000).then((ready) => {
+      if (!ready) {
+        toast('Inventar konnte nicht geladen werden.', 'warning', 2800);
+        return;
+      }
+      try { render(); } catch (error) { /* egal */ }
+      openCleanupModal();
+    });
   }
 
   function tileKey(tile) {
@@ -2019,8 +2208,20 @@ export function createInventory(ctx) {
     }
     toolsPromise = import('./tools.js')
       .then((module) => {
+        // Den wöchentlichen Aufräum-Hinweis behandelt app.js zentral
+        // (Toast-Aktion „Aufräumen“ öffnet das Aufräum-Modal). Die alte
+        // Werkzeuge-Toast-Aktion würde sonst doppelt erscheinen.
+        const toolsApi = typeof Proxy === 'function'
+          ? new Proxy({}, {
+            get(_target, prop) {
+              if (prop === 'onCleanupDue') return undefined;
+              const value = api[prop];
+              return typeof value === 'function' ? value.bind(api) : value;
+            }
+          })
+          : api;
         tools = module.createInventoryTools({
-          api,
+          api: toolsApi,
           getCfg,
           setConfig,
           toast,
@@ -2846,7 +3047,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       history: {
         open: openHistoryModal,
         close: closeHistoryModal,
-        list: () => actionHistory.map((entry) => ({
+        list: () => actionHistory.flatMap((group) => (group.entries || []).map((entry) => ({
           id: entry.id,
           at: entry.at,
           kind: entry.kind,
@@ -2855,15 +3056,51 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
           target: entry.target,
           characterId: entry.characterId,
           character: entry.character,
-          status: entry.status
+          status: entry.status,
+          groupId: group.id,
+          groupStatus: historyGroupStatus(group)
+        }))),
+        groups: () => actionHistory.map((group) => ({
+          id: group.id,
+          at: group.at,
+          title: group.title,
+          kind: group.kind,
+          status: historyGroupStatus(group),
+          entries: (group.entries || []).map((entry) => ({
+            id: entry.id,
+            kind: entry.kind,
+            itemName: entry.itemName,
+            direction: entry.direction,
+            status: entry.status
+          }))
         })),
+        simulate: (count) => {
+          const total = Math.max(1, Number(count) || 1);
+          for (let index = 0; index < total; index += 1) {
+            recordHistory({
+              kind: 'transfer',
+              item: { instanceId: `i-hist-sim-${Date.now().toString(36)}-${index}`, hash: 7900 + index, name: `Sim ${index + 1}` },
+              direction: '→ Tresor',
+              characterId: 'c1',
+              character: 'Titan',
+              undo: async () => true
+            });
+          }
+          return actionHistory.length;
+        },
         clear: () => {
           actionHistory.length = 0;
+          expandedHistoryGroups.clear();
           updateHistoryUi();
           renderHistoryModalList();
         }
       },
-      cleanup: { open: openCleanupModal, close: closeCleanupModal },
+      cleanup: { open: openCleanupModal, close: closeCleanupModal, openFlow: openCleanup },
+      resetAutoRefresh: () => {
+        lastAutoRefresh = null;
+        try { window.localStorage.removeItem('d2inv.lastAutoRefresh'); } catch (error) { /* egal */ }
+        try { renderStatus(); } catch (error) { /* egal */ }
+      },
       refresh,
       renderNow: () => { render(); syncToolsView(); },
       getData: () => data,
@@ -4425,9 +4662,10 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
   function renderStatus() {
     const el = qs('#inventoryStatus');
     if (!el || !data) return;
+    const autoHtml = autoRefreshSummaryHtml();
     const wl = data.wishlist || {};
     if (!wl.loaded) {
-      el.innerHTML = `<span class="warn">✓-Wunschliste nicht geladen${wl.sources && wl.sources.some((s) => !s.ok) ? ` (${esc(wl.sources.filter((s) => !s.ok).map((s) => s.error).join(', '))})` : ''} — Einstellungen → Bungie prüfen.</span>`;
+      el.innerHTML = `<span class="warn">✓-Wunschliste nicht geladen${wl.sources && wl.sources.some((s) => !s.ok) ? ` (${esc(wl.sources.filter((s) => !s.ok).map((s) => s.error).join(', '))})` : ''} — Einstellungen → Bungie prüfen.</span>${autoHtml}`;
       return;
     }
     const hits = Number(data.godrolls) || 0;
@@ -4435,7 +4673,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     const bad = (wl.sources || []).filter((s) => !s.ok);
     if (bad.length) text += ` <span class="warn">⚠ ${esc(bad.map((s) => `${s.url} (${s.error})`).join(', '))}</span>`;
     if (!hits) text += ` <span class="warn">Keine Treffer — aktuellere Wunschliste ergänzen.</span>`;
-    el.innerHTML = text;
+    el.innerHTML = text + autoHtml;
   }
 
   function focusFirstSearchHit() {
@@ -8306,7 +8544,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       '</div>';
       document.body.appendChild(healthRoot);
       healthRoot.addEventListener('click', (event) => {
-        if (event.target === healthRoot || event.target.closest('[data-health-close]')) healthRoot.classList.add('hidden');
+        if (event.target === healthRoot || event.target.closest('[data-health-close]')) modalClose(healthRoot);
       });
     }
     const tone = health.score >= 85 ? 'ok' : health.score >= 60 ? 'near' : 'off';
@@ -8318,7 +8556,11 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
         `<span class="god-score ${check.ok ? 'ok' : 'off'}">${check.ok ? `+${check.points}` : `0/${check.points}`}</span></div>`
       ).join('') +
       '<div class="inv-tool-muted">Punkte sind eine Orientierung: Rüstung, Energie, Mods, Stats, Meisterwerk, Artefakt, Set-Bonus.</div>';
-    healthRoot.classList.remove('hidden');
+    modalOpen(healthRoot, {
+      skipAria: true,
+      onEscape: () => modalClose(healthRoot),
+      initialFocus: '[data-health-close]'
+    });
   }
 
   function openLoadoutVersions(loadout) {
@@ -8333,14 +8575,14 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       document.body.appendChild(versionsRoot);
       versionsRoot.addEventListener('click', (event) => {
         if (event.target === versionsRoot || event.target.closest('[data-versions-close]')) {
-          versionsRoot.classList.add('hidden');
+          modalClose(versionsRoot);
           return;
         }
         const restore = event.target.closest('[data-loadout-version-restore]');
         if (!restore) return;
         const [id, index] = String(restore.dataset.loadoutVersionRestore || '').split(':');
         restoreLoadoutVersion(id, Number(index));
-        versionsRoot.classList.add('hidden');
+        modalClose(versionsRoot);
       });
     }
     const versions = ((getCfg().bungie && getCfg().bungie.loadoutVersions) || {})[loadout.id] || [];
@@ -8355,7 +8597,11 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       : '<div class="inv-tool-muted">Noch keine Version gesichert. Beim nächsten Speichern wird der bisherige Stand automatisch archiviert.</div>';
     versionsRoot.querySelector('.cmp-body').innerHTML =
       `<div class="chk-summary"><span>Aktuell: <b>${escapeHtml(loadout.name || 'Loadout')}</b></span><span>${versions.length}/5 Versionen</span></div>` + body;
-    versionsRoot.classList.remove('hidden');
+    modalOpen(versionsRoot, {
+      skipAria: true,
+      onEscape: () => modalClose(versionsRoot),
+      initialFocus: '[data-versions-close]'
+    });
   }
 
   function openLoadoutCompare() {
@@ -8374,7 +8620,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       '</div>';
       document.body.appendChild(compareRoot);
       compareRoot.addEventListener('click', (event) => {
-        if (event.target === compareRoot || event.target.closest('[data-cmp-close]')) compareRoot.classList.add('hidden');
+        if (event.target === compareRoot || event.target.closest('[data-cmp-close]')) modalClose(compareRoot);
       });
       compareRoot.addEventListener('change', (event) => {
         const select = event.target.closest('[data-cmp-a],[data-cmp-b]');
@@ -8394,7 +8640,11 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     selectA.value = list[0].id;
     selectB.value = list[1].id;
     compareRoot.querySelector('.cmp-body').innerHTML = renderCompareBody(list[0], list[1]);
-    compareRoot.classList.remove('hidden');
+    modalOpen(compareRoot, {
+      skipAria: true,
+      onEscape: () => modalClose(compareRoot),
+      initialFocus: '[data-cmp-close]'
+    });
   }
 
   function renderEditorTab() {
@@ -9236,90 +9486,38 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
   }
 
   function computeSnapshotDiff(previous, next) {
-    if (!previous || !next) return;
-    const collect = (snapshot) => {
-      const map = new Map();
-      const add = (list, location, owner) => {
-        for (const item of list || []) {
-          if (!item) continue;
-          map.set(String(item.instanceId || item.hash), { item, location, owner: String(owner || '') });
-        }
-      };
-      add(snapshot.vault, 'Tresor', '');
-      for (const [owner, list] of Object.entries(snapshot.backpack || {})) add(list, 'Beutetasche', owner);
-      for (const [owner, list] of Object.entries(snapshot.equipped || {})) add(list, 'Angelegt', owner);
-      return map;
+    if (!previous || !next) return null;
+    const diff = diffInventorySnapshots(previous, next);
+    const stored = {
+      at: Date.now(),
+      newPostmaster: diff.newPostmaster,
+      newItems: diff.newItems,
+      removedCount: diff.removedCount,
+      movedCount: diff.movedCount,
+      changedCount: diff.changedCount,
+      added: diff.added,
+      removed: diff.removed,
+      moved: diff.moved,
+      changed: diff.changed,
+      godrollAdded: diff.godrollAdded,
+      godrollRemoved: diff.godrollRemoved,
+      addedItems: diff.addedItems,
+      removedItems: diff.removedItems,
+      movedItems: diff.movedItems,
+      changedItems: diff.changedItems,
+      characters: diff.characters
     };
-    const before = collect(previous);
-    const after = collect(next);
-    const perkKey = (item) => (item && Array.isArray(item.perks) ? item.perks.map((perk) => (perk && (perk.n || perk.hash)) || '').join('|') : '');
-    const brief = (entry, location) => ({
-      key: String(entry.item.instanceId || entry.item.hash),
-      name: entry.item.name || 'Item',
-      hash: Number(entry.item.hash) || 0,
-      instanceId: String(entry.item.instanceId || ''),
-      location: location || entry.location,
-      owner: entry.owner,
-      power: Number(entry.item.power) || 0,
-      godRoll: Boolean(entry.item.godRoll)
-    });
-    const addedItems = [];
-    const removedItems = [];
-    const movedItems = [];
-    const changedItems = [];
-    let added = 0;
-    let removed = 0;
-    let godrollAdded = 0;
-    let godrollRemoved = 0;
-    for (const [key, entry] of after) {
-      const old = before.get(key);
-      if (!old) {
-        added += 1;
-        if (entry.item.godRoll) godrollAdded += 1;
-        if (addedItems.length < 12) addedItems.push(brief(entry));
-        continue;
-      }
-      if (old.location !== entry.location || old.owner !== entry.owner) {
-        if (movedItems.length < 12) movedItems.push({ ...brief(entry), from: `${old.location}${old.owner ? ` (${old.owner})` : ''}`, to: `${entry.location}${entry.owner ? ` (${entry.owner})` : ''}` });
-      }
-      const powerChanged = (Number(old.item.power) || 0) !== (Number(entry.item.power) || 0);
-      const perksChanged = perkKey(old.item) !== perkKey(entry.item);
-      if ((powerChanged || perksChanged) && changedItems.length < 12) {
-        changedItems.push({ ...brief(entry), fromPower: Number(old.item.power) || 0, toPower: Number(entry.item.power) || 0, perksChanged });
-      }
-    }
-    for (const [key, entry] of before) {
-      if (!after.has(key)) {
-        removed += 1;
-        if (entry.item.godRoll) godrollRemoved += 1;
-        if (removedItems.length < 12) removedItems.push(brief(entry));
-      }
-    }
-    const byCharacter = [];
-    for (const character of (next && next.characters) || []) {
-      const collectChar = (snapshot) => {
-        if (!snapshot) return new Set();
-        const ids = new Set();
-        for (const list of [((snapshot.equipped || {})[character.id] || []), ((snapshot.backpack || {})[character.id] || [])]) {
-          for (const item of list || []) if (item) ids.add(String(item.instanceId || item.hash));
-        }
-        return ids;
-      };
-      const oldIds = collectChar(previous);
-      const newIds = collectChar(next);
-      byCharacter.push({
-        id: character.id,
-        classType: Number(character.classType) || 0,
-        added: [...newIds].filter((id) => !oldIds.has(id)).length,
-        removed: [...oldIds].filter((id) => !newIds.has(id)).length
-      });
-    }
     try {
-      window.localStorage.setItem('d2inv.snapshotDiff', JSON.stringify({
-        at: Date.now(), added, removed, godrollAdded, godrollRemoved,
-        addedItems, removedItems, movedItems, changedItems, characters: byCharacter
-      }));
+      window.localStorage.setItem('d2inv.snapshotDiff', JSON.stringify(stored));
     } catch (error) { /* egal */ }
+    return diff;
+  }
+
+  function autoRefreshSummaryHtml() {
+    if (!lastAutoRefresh || !Number(lastAutoRefresh.at)) return '';
+    const locale = window.i18n ? window.i18n.locale() : 'de-DE';
+    const text = tr(autoRefreshSummaryText(lastAutoRefresh, lastAutoRefresh.at, locale));
+    return `<div class="inventory-auto-summary" data-auto-refresh-summary>${esc(text)}</div>`;
   }
 
   function bungieErrorHint(message) {
@@ -9424,10 +9622,29 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       }
       if (!silent) sessionPulledPm.clear();
       let newPostmaster = 0;
+      let autoSummaryInfo = null;
       if (auto) {
-        for (const id of postmasterIdsOf(data)) {
-          if (!previousPostmasterIds.has(id)) newPostmaster += 1;
-        }
+        const autoAt = Date.now();
+        const autoDiff = diffInventorySnapshots(previousSnapshot, data);
+        newPostmaster = Number(autoDiff.newPostmaster) || 0;
+        const locale = window.i18n ? window.i18n.locale() : 'de-DE';
+        const summary = tr(autoRefreshSummaryText(autoDiff, autoAt, locale));
+        const changed = autoRefreshHasChanges(autoDiff);
+        autoSummaryInfo = {
+          at: autoAt,
+          newPostmaster,
+          newItems: autoDiff.newItems,
+          removedCount: autoDiff.removedCount,
+          movedCount: autoDiff.movedCount,
+          changedCount: autoDiff.changedCount,
+          summary,
+          hasChanges: changed
+        };
+        lastAutoRefresh = autoSummaryInfo;
+        try {
+          window.localStorage.setItem('d2inv.lastAutoRefresh', JSON.stringify(autoSummaryInfo));
+        } catch (error) { /* egal */ }
+        if (changed) addNotificationHistory(summary, 'info', autoAt);
       }
       if (!auto) {
         compareItems = [];
@@ -9460,7 +9677,8 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
           const count = newPostmaster;
           toast(count === 1 ? `${count} neues Poststellen-Item` : `${count} neue Poststellen-Items`, 'info', 3200);
         }
-        window.dispatchEvent(new CustomEvent('d2-inventory-auto-refreshed', { detail: { at: Date.now(), newPostmaster } }));
+        const detail = autoSummaryInfo || { at: Date.now(), newPostmaster };
+        window.dispatchEvent(new CustomEvent('d2-inventory-auto-refreshed', { detail }));
       }
     } catch (error) {
       loading = false;
@@ -9504,19 +9722,17 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       const close = (value) => {
         if (done) return;
         done = true;
+        modalClose(backdrop);
         backdrop.classList.remove('open');
         backdrop.innerHTML = '';
-        document.removeEventListener('keydown', onKey, true);
         resolve(value);
       };
-      const onKey = (event) => {
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          close(false);
-        }
-      };
-      document.addEventListener('keydown', onKey, true);
-      if (okBtn) setTimeout(() => okBtn.focus(), 30);
+      modalOpen(backdrop, {
+        openClass: 'open',
+        skipAria: true,
+        onEscape: () => close(false),
+        initialFocus: '[data-confirm-ok]'
+      });
       if (okBtn) okBtn.addEventListener('click', () => close(true));
       if (cancelBtn) cancelBtn.addEventListener('click', () => close(false));
       backdrop.addEventListener('mousedown', (event) => {
@@ -9564,21 +9780,19 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       const close = (result) => {
         if (done) return;
         done = true;
+        modalClose(backdrop);
         backdrop.classList.remove('open');
         backdrop.innerHTML = '';
-        document.removeEventListener('keydown', onKey, true);
         resolve(result);
       };
       const submit = () => close(String((input && input.value) || '').trim());
-      const onKey = (event) => {
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          close(null);
-        }
-      };
-      document.addEventListener('keydown', onKey, true);
+      modalOpen(backdrop, {
+        openClass: 'open',
+        skipAria: true,
+        onEscape: () => close(null),
+        initialFocus: '.inv-confirm-input'
+      });
       if (input) {
-        setTimeout(() => input.focus(), 30);
         input.addEventListener('keydown', (event) => {
           if (event.key === 'Enter') {
             event.preventDefault();
@@ -10442,6 +10656,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     const failed = [];
     let okCount = 0;
     let cancelled = false;
+    let batchGroup = null;
     const progress = openProgressDialog({
       title,
       total: list.length,
@@ -10472,6 +10687,13 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
             rememberPendingMove(entry.item, { kind: 'vault' });
             results.push({ ok: true, text: `${entry.item.name} → Tresor` });
             if (entry.item.instanceId) {
+              if (!batchGroup) {
+                batchGroup = createHistoryGroup({
+                  title: `${title} · ${list.length} ${list.length === 1 ? 'Item' : 'Items'}`,
+                  kind: 'batch',
+                  at: Date.now()
+                });
+              }
               recordHistory({
                 kind: 'transfer',
                 item: entry.item,
@@ -10483,7 +10705,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
                   const live = findAnyItemById(entry.item.instanceId) || entry.item;
                   return doTransfer(live, false, entry.owner, { undoable: false, record: false });
                 }
-              });
+              }, batchGroup);
             }
           } else if (result && isNotFoundError(result.error)) {
             removeItemEverywhere(entry.item);
@@ -10507,6 +10729,12 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     } finally {
       activeProgressDialog = null;
       progress.close();
+    }
+    if (batchGroup) {
+      const count = batchGroup.entries.length;
+      batchGroup.title = `${title} · ${count} ${count === 1 ? 'Item' : 'Items'}`;
+      batchGroup.status = historyGroupStatus(batchGroup);
+      updateHistoryUi();
     }
     const actions = failed.length
       ? [{ label: 'Fehlgeschlagene erneut', run: () => runTransferBatch(failed, { title }) }]
@@ -10986,6 +11214,16 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     if (action === 'overview') { paletteToolsView('overview'); }
   }
 
+  function markWhatsNewSeen() {
+    try { window.localStorage.setItem('d2tool.whatsNewSeen', WHATS_NEW_VERSION); } catch (error) { /* egal */ }
+  }
+
+  function closeWhatsNew() {
+    if (!whatsNewRoot) return;
+    markWhatsNewSeen();
+    modalClose(whatsNewRoot);
+  }
+
   function showWhatsNew(force) {
     if (!force && whatsNewSeen()) return;
     if (!whatsNewRoot) {
@@ -10998,10 +11236,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       '</div>';
       document.body.appendChild(whatsNewRoot);
       whatsNewRoot.addEventListener('click', (event) => {
-        if (event.target === whatsNewRoot || event.target.closest('[data-wn-close]')) {
-          whatsNewRoot.classList.add('hidden');
-          try { window.localStorage.setItem('d2tool.whatsNewSeen', WHATS_NEW_VERSION); } catch (error) { /* egal */ }
-        }
+        if (event.target === whatsNewRoot || event.target.closest('[data-wn-close]')) closeWhatsNew();
       });
     }
     const list = whatsNewRoot.querySelector('.wn-list');
@@ -11012,12 +11247,15 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     list.querySelectorAll('[data-wn-action]').forEach((button) => {
       button.addEventListener('click', () => {
         const item = WHATS_NEW_ITEMS[Number(button.dataset.wnAction)];
-        whatsNewRoot.classList.add('hidden');
-        try { window.localStorage.setItem('d2tool.whatsNewSeen', WHATS_NEW_VERSION); } catch (error) { /* egal */ }
+        closeWhatsNew();
         if (item) whatsNewRun(item.action);
       });
     });
-    whatsNewRoot.classList.remove('hidden');
+    modalOpen(whatsNewRoot, {
+      skipAria: true,
+      onEscape: closeWhatsNew,
+      initialFocus: '[data-wn-close]'
+    });
   }
 
   // Geteiltes Loadout aus einem d2tool://-Link übernehmen.
@@ -11134,7 +11372,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       '</div>';
       document.body.appendChild(checklistRoot);
       checklistRoot.addEventListener('click', (event) => {
-        if (event.target === checklistRoot || event.target.closest('[data-chk-close]')) checklistRoot.classList.add('hidden');
+        if (event.target === checklistRoot || event.target.closest('[data-chk-close]')) modalClose(checklistRoot);
         const copy = event.target.closest('[data-chk-copy]');
         if (copy) {
           const text = checklistAsText(String(checklistRoot.dataset.loadout || ''));
@@ -11210,7 +11448,11 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       (perkRows ? '<div class="cmp-sub">Artefakt</div>' + perkRows : '') +
       (subRows ? '<div class="cmp-sub">Subklasse</div>' + subRows : '') +
       '<div class="inv-tool-muted">Häkchen werden pro Loadout gespeichert. Der Materialaufwand ist eine Schätzung aus dem Inventar.</div>';
-    checklistRoot.classList.remove('hidden');
+    modalOpen(checklistRoot, {
+      skipAria: true,
+      onEscape: () => modalClose(checklistRoot),
+      initialFocus: '[data-chk-close]'
+    });
   }
 
   function checklistAsText(id) {
@@ -11330,7 +11572,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       };
       wizardRoot.addEventListener('change', summary);
       wizardRoot.addEventListener('click', (event) => {
-        if (event.target === wizardRoot || event.target.closest('[data-wiz-close]')) wizardRoot.classList.add('hidden');
+        if (event.target === wizardRoot || event.target.closest('[data-wiz-close]')) modalClose(wizardRoot);
         if (!event.target.closest('[data-wiz-start]')) return;
         const activity = WIZARD_ACTIVITIES.find((entry) => entry.key === wizardRoot.querySelector('[data-wiz-activity]').value) || WIZARD_ACTIVITIES[0];
         const setup = {
@@ -11340,7 +11582,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
           exoticMode: activity.exoticMode,
           sort: 'goals'
         };
-        wizardRoot.classList.add('hidden');
+        modalClose(wizardRoot);
         showTab('tools');
         ensureTools().then(() => {
           window.dispatchEvent(new CustomEvent('d2-picker-setup', { detail: setup }));
@@ -11350,6 +11592,11 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       summary();
     }
     wizardRoot.classList.remove('hidden');
+    modalOpen(wizardRoot, {
+      skipAria: true,
+      onEscape: () => modalClose(wizardRoot),
+      initialFocus: '[data-wiz-close]'
+    });
   }
 
   // ---------- Befehlspalette (Strg+K) ----------
@@ -11453,7 +11700,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
 
   function paletteClose() {
     if (!paletteRoot) return;
-    paletteRoot.classList.add('hidden');
+    modalClose(paletteRoot);
     document.removeEventListener('keydown', paletteKeydown, true);
   }
 
@@ -11494,7 +11741,11 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
       });
       paletteRoot.addEventListener('mousedown', (event) => { if (event.target === paletteRoot) paletteClose(); });
     }
-    paletteRoot.classList.remove('hidden');
+    modalOpen(paletteRoot, {
+      skipAria: true,
+      onEscape: paletteClose,
+      initialFocus: '.cmd-input'
+    });
     paletteInput.value = '';
     paletteIndex = 0;
     paletteRender();
@@ -11667,6 +11918,9 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     }
     if (detail.postmaster) {
       setTimeout(() => openPostmaster(), 140);
+    }
+    if (detail.cleanup) {
+      setTimeout(() => openCleanup(), 0);
     }
   });
   // Rechtsklick auf eine Kachel öffnet das Item-Popup (Kontextmenü).
@@ -12616,6 +12870,7 @@ function itemMatches(item, tokens, dupeSet, where, statDupeSet = new Set(), stat
     queueLoadout,
     renderLoadoutQueue: renderLoadoutQueuePanel,
     openPostmaster,
+    openCleanup,
     refreshWishlist: async () => {
       const result = await api.bungieWishlistRefresh();
       if (result && result.ok) await refresh(true);

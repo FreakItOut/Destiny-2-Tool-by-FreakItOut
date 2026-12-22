@@ -83,6 +83,11 @@ jobs:
       - name: Release-Prepare
         run: node tools/release-prepare-test.js
 
+      - name: EN-Visual/Layout
+        run: npm run test:en-visual
+        env:
+          D2_E2E_SKIP_LE: "1"
+
       - name: Startup-Budget
         run: npm run test:perf
 

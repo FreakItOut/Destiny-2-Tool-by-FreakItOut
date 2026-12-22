@@ -6,6 +6,56 @@ Alle wichtigen Änderungen an diesem Projekt. Das Format orientiert sich an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), die Versionierung an
 [Semantic Versioning](https://semver.org/lang/de/).
 
+## [1.21.0] – 2026-12-22
+
+### Neu
+
+- **Aufräumen schützt Favoriten und Loadouts** – Zwei neue Regeln (standardmäßig
+  aktiv): Favoriten und Items, die in gespeicherten Loadouts verwendet werden,
+  bleiben in der Beutetasche. Items mit passendem Hash werden auch geschützt,
+  wenn ein Loadout-Eintrag keine instanceId hat.
+- **Sammelaktionen im Verlauf gruppiert** – Aufräumen, Duplikate → Tresor und
+  Loadout-Anwenden erscheinen als eine Gruppe mit „Gruppe rückgängig“ und
+  aufklappbaren Einzeleinträgen; der Verlauf hält 25 Gruppen statt 25 Einträge.
+- **Aufräum-Hinweis öffnet das Aufräum-Modal** – Ein Klick auf die wöchentliche
+  Benachrichtigung (oder die Toast-Aktion „Aufräumen“) öffnet das Inventar mit
+  dem Aufräum-Modal für den aktiven Charakter.
+- **Änderungsübersicht beim Auto-Abgleich** – Der Datenstatus zeigt, was der
+  stille Abgleich gefunden hat (neue Poststellen, neue/entfernte/verschobene
+  Items); Änderungen landen in der Benachrichtigungs-Historie.
+- **Daten aus portabler Version übernehmen** – Einstellungen → „Daten aus
+  portablem Ordner übernehmen…“ übernimmt Konfiguration, Loadouts und
+  Anmeldung von der portablen Version; die bestehende Konfiguration wird
+  vorher gesichert, Cache und Logs werden nicht kopiert.
+- **Englischer Layout-Audit** – Visuelle Tests prüfen die englische Oberfläche
+  (Overlay-Leiste, Controller-Hilfe, Inventar, Aufräumen, Verlauf,
+  Einstellungen) auf Überläufe und abgeschnittene Texte.
+- **Release-Herkunft verifizierbar** – Releases werden per GitHub-
+  Artefakt-Attestierung (SLSA-Provenance) beglaubigt und `SHA256SUMS.txt` wird
+  mit Sigstore (keyless) signiert (`SHA256SUMS.sigstore.json`).
+
+### Behoben
+
+- **Einheitliches Modal-Verhalten** – Alle Dialoge (u. a. „Was ist neu?“,
+  Aufräumen, Verlauf, Controller-Hilfe, Fortschritt) schließen mit ESC bzw.
+  Controller-B, halten den Fokus gefangen, geben ihn an den Auslöser zurück,
+  sind als Dialoge für Screenreader ausgezeichnet und brechen laufende
+  Sammelaktionen per ESC/B ab.
+- **Release-Notes aus dem Changelog** – `release:prepare` erzeugt die
+  Release-Notes jetzt aus den Changelog-Abschnitten (Deutsch/Englisch) plus
+  dem wiederkehrenden Boilerplate, damit beide nicht auseinanderlaufen.
+- **Stille Test-Wiederholungen sichtbar** – Snapshot-Tests melden jede
+  Wiederholung („WIEDERHOLUNG: …“) und zählen sie im Verify-Bericht.
+
+### Technik
+
+- Neue Tests: Englischer Layout-Audit (`test:en-visual`) in Verify, CI,
+  Release und Visual-Workflow; `data-migration-test` um Portable-Import-Helfer
+  erweitert; App-Features und E2E um Modal-, Verlauf-, Schutz- und
+  Diff-Prüfungen erweitert.
+- `release:prepare` erzeugt Release-Notes aus dem Changelog; `release.yml`
+  signiert Prüfsummen und attestiert Build-Artefakte (OIDC, ohne Secrets).
+
 ## [1.20.0] – 2026-12-19
 
 ### Neu

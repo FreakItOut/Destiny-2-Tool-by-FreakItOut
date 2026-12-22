@@ -6,6 +6,8 @@
 // die vorhandenen IPC-Bridges. Die Sprachen lassen sich hier direkt
 // umstellen und werden sofort gespeichert.
 
+import { modalOpen, modalClose } from './ui.js';
+
 export function createOnboarding(ctx) {
   const { api, getConfig, setConfig, toast } = ctx;
   let modal = null;
@@ -14,12 +16,14 @@ export function createOnboarding(ctx) {
   function ensureModal() {
     if (modal) return modal;
     modal = document.createElement('div');
+    modal.id = 'onboardingModal';
     modal.className = 'onboarding-backdrop hidden';
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
+    modal.setAttribute('aria-labelledby', 'onboardingTitle');
     modal.innerHTML =
       `<div class="onboarding-card">` +
-        `<header class="onboarding-head"><div><span class="onboarding-kicker">Willkommen</span><h2>Destiny 2 Tool einrichten</h2></div>` +
+        `<header class="onboarding-head"><div><span class="onboarding-kicker">Willkommen</span><h2 id="onboardingTitle">Destiny 2 Tool einrichten</h2></div>` +
           `<div class="onboarding-lang"><label for="onboardingLanguage">Sprache</label>` +
             `<select id="onboardingLanguage" class="control" data-onboarding-language>` +
               `<option value="de">Deutsch</option><option value="en">English</option>` +
@@ -233,7 +237,7 @@ export function createOnboarding(ctx) {
 
   function open() {
     const current = ensureModal();
-    current.classList.remove('hidden');
+    modalOpen(current, { onEscape: close, initialFocus: '[data-onboarding-key]' });
     const languageSelect = current.querySelector('[data-onboarding-language]');
     if (languageSelect) languageSelect.value = (getConfig().appearance && getConfig().appearance.uiLanguage) === 'en' ? 'en' : 'de';
     const contentSelect = current.querySelector('[data-onboarding-content-language]');
@@ -245,8 +249,6 @@ export function createOnboarding(ctx) {
         ? 'The tool is ready in six steps. You can change everything later in Settings → Bungie.'
         : 'In sechs Schritten ist das Tool startklar. Du kannst alles später unter Einstellungen → Bungie ändern.';
     }
-    const input = current.querySelector('[data-onboarding-key]');
-    if (input) setTimeout(() => input.focus(), 80);
     const status = async () => {
       const oauth = await api.bungieOAuthStatus().catch(() => null);
       if (!oauth) return;
@@ -267,7 +269,7 @@ export function createOnboarding(ctx) {
   }
 
   function close() {
-    if (modal) modal.classList.add('hidden');
+    if (modal) modalClose(modal);
   }
 
   function maybeStart() {
